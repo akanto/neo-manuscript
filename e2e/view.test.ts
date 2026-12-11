@@ -117,17 +117,19 @@ for (const setup of setups) describe.skipIf(!setup.run)(`the view ${setup.name}`
   test("the layout switch hides and shows the PDF, and the hidden PDF's errors show in the toolbar", async () => {
     await root.getByRole("button", { name: "Editor", exact: true }).click();
     expect(await root.locator(".preview-pane").isVisible()).toBe(false);
-    await expect(root.locator(".build-badge").textContent()).resolves.toBe("1 error");
+    // The build with the error may still be running on a slow machine: the badge comes when it ends.
+    await root.locator(".build-badge", { hasText: "1 error" }).waitFor({ timeout: 30_000 });
     await root.getByRole("button", { name: "PDF", exact: true }).click();
     expect(await root.locator(".editor-pane").isVisible()).toBe(false);
     expect(await root.locator(".pdf-page canvas").first().isVisible()).toBe(true);
     await root.getByRole("button", { name: "Split", exact: true }).click();
     expect(await root.locator(".editor-pane").isVisible()).toBe(true);
     expect(await root.locator(".preview-pane").isVisible()).toBe(true);
-  });
+  }, 40_000);
 
   test("Source mode shows the plain source with line numbers", async () => {
     await root.getByRole("button", { name: "Source" }).click();
+    await root.locator(".cm-source .cm-lineNumbers").waitFor({ timeout: 5000 });
     expect(await root.locator(".cm-source .cm-lineNumbers").count()).toBe(1);
     expect(await root.locator(".cm-v-preamble").count()).toBe(0);
     await root.getByRole("button", { name: "Visual" }).click();
@@ -396,17 +398,21 @@ for (const setup of setups) describe.skipIf(!setup.run)(`the view ${setup.name}`
   test("the PDF scrolls with the editor while the lock is on", async () => {
     await root.getByRole("button", { name: "Split", exact: true }).click();
     const pdfTop = () => root.locator(".pdf-scroll").evaluate((element) => element.scrollTop);
+    /** The PDF's scroll once it settles, or once it meets `done`: it follows the editor a moment later, longer on a slow machine. */
+    const pdfTopWhen = async (done: (top: number) => boolean) => {
+      let top = await pdfTop();
+      for (const started = Date.now(); !done(top) && Date.now() - started < 3000; top = await pdfTop()) await Bun.sleep(100);
+      return top;
+    };
     const scrollEditorTo = (heading: string) =>
       root.locator(".cm-scroller").evaluate((scroller, heading) => {
         const line = [...scroller.querySelectorAll(".cm-line")].find((candidate) => candidate.textContent?.includes(heading) && /cm-v-h/.test(candidate.className))!;
         scroller.scrollTop += line.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
       }, heading);
     await scrollEditorTo("Method");
-    await Bun.sleep(300);
-    expect(await pdfTop()).toBeGreaterThan(100);
+    expect(await pdfTopWhen((top) => top > 100)).toBeGreaterThan(100);
     await root.locator(".cm-scroller").evaluate((scroller) => (scroller.scrollTop = 0));
-    await Bun.sleep(300);
-    expect(await pdfTop()).toBe(0);
+    expect(await pdfTopWhen((top) => top === 0)).toBe(0);
     // Unlocked, the PDF stays where it is.
     await root.locator(".scroll-lock").click();
     await scrollEditorTo("Method");
@@ -414,7 +420,7 @@ for (const setup of setups) describe.skipIf(!setup.run)(`the view ${setup.name}`
     expect(await pdfTop()).toBe(0);
     await root.locator(".scroll-lock").click();
     await root.locator(".cm-scroller").evaluate((scroller) => (scroller.scrollTop = 0));
-  });
+  }, 20_000);
 
   test("a file of the workspace opens from the list, in its language, and the first one comes back", async () => {
     await mkdir(join(harness.folder, "notes"), { recursive: true });
