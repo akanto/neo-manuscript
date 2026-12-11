@@ -221,6 +221,8 @@ export interface EditorOptions {
   readFile: FileReader | null;
   drawPdf: PdfDrawer | null;
   onChange: (fromUser: boolean) => void;
+  /** The selection moved, or the text changed under it. */
+  onSelection?: () => void;
   onCompile: () => void;
   onTogglePreview: () => void;
   /** The synonym popup over a selected word; none without it. */
@@ -276,6 +278,7 @@ export function createEditor(options: EditorOptions): Editor {
           indentWithTab,
         ]),
         EditorView.updateListener.of((update) => {
+          if (update.selectionSet || update.docChanged) options.onSelection?.();
           if (!update.docChanged) return;
           options.onChange(update.transactions.some((transaction) => transaction.docChanged && !options.isRemote(transaction)));
         }),

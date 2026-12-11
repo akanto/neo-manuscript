@@ -24,6 +24,10 @@ import katexCss from "katex/dist/katex.min.css";
 const AUTO_COMPILE_MS = 1200;
 /** How long the text stays still before the Markdown preview draws it again. */
 const PREVIEW_MS = 150;
+/** How many files' places the view keeps in storage. */
+const MAX_PLACES = 50;
+/** How long the editor stays still before where it is gets stored. */
+const PLACE_STORE_MS = 400;
 const AUTHOR: Record<Author["kind"], string> = { agent: "Agent", you: "You", outside: "Outside the editor" };
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { dataset?: Record<string, string> } = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -95,8 +99,75 @@ export function startView(host: HostBridge<TexDocument>) {
   /** With a project: its files, and the file in the editor (null for a host of one document, which has no names). */
   let project: ProjectState | null = null;
   let shownFile: string | null = null;
-  /** Where the editor was in each file it showed, to come back to it there. */
-  const places = new Map<string, { anchor: number; head: number; scrollTop: number }>();
+  /**
+   * Where the editor was in each file it showed: the selection, and the position of the line at the top. They are kept
+   * in the host's storage too, as Mirador makes the view anew each time its tab comes back, and the app on each start.
+   * Mirador takes the frame away without a word, so they are stored shortly after the editor scrolls or its cursor
+   * moves, not on the way out.
+   */
+  type Place = { anchor: number; head: number; top: number };
+  const readPlaces = () => {
+    const read = new Map<string, Place>();
+    try {
+      for (const [file, place] of Object.entries(JSON.parse(recall("places") ?? "{}") as Record<string, Place>)) {
+        if ([place.anchor, place.head, place.top].every((value) => Number.isInteger(value) && value >= 0)) read.set(file, place);
+      }
+    } catch {
+      // Places kept by an older version, or none.
+    }
+    return read;
+  };
+  const places = readPlaces();
+  /** The files whose places changed since they were last stored. */
+  const placesNoted = new Set<string>();
+  /** The name a file's place goes by: its path, or "" for a host of one document. */
+  const placeKey = () => shownFile ?? (host.project ? null : "");
+  let placesTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Stores the places noted, over what is stored: another view of the same app (Mirador may keep two) stores its own. */
+  function storePlaces() {
+    if (placesTimer !== null) clearTimeout(placesTimer);
+    placesTimer = null;
+    if (placesNoted.size === 0) return;
+    const stored = readPlaces();
+    for (const file of placesNoted) {
+      const place = places.get(file);
+      stored.delete(file);
+      if (place) stored.set(file, place);
+    }
+    placesNoted.clear();
+    // The latest files last, so the oldest go first when there are too many.
+    while (stored.size > MAX_PLACES) stored.delete(stored.keys().next().value!);
+    const text = JSON.stringify(Object.fromEntries(stored));
+    if (text !== recall("places")) remember("places", text);
+  }
+  /** Notes where the editor is now. */
+  function notePlace() {
+    const key = placeKey();
+    if (!editor || key === null) return;
+    const view = editor.view;
+    const { anchor, head } = view.state.selection.main;
+    // A hidden editor has no top: the one seen last stays.
+    const top = view.scrollDOM.clientHeight > 0
+      ? view.lineBlockAtHeight(Math.max(0, view.scrollDOM.getBoundingClientRect().top - view.documentTop)).from
+      : (places.get(key)?.top ?? 0);
+    places.delete(key);
+    places.set(key, { anchor, head, top });
+    placesNoted.add(key);
+  }
+  /** The editor scrolled or its cursor moved: where it is gets noted and stored once it stays still a moment. */
+  function wantPlace() {
+    if (placesTimer !== null) clearTimeout(placesTimer);
+    placesTimer = setTimeout(() => {
+      placesTimer = null;
+      notePlace();
+      storePlaces();
+    }, PLACE_STORE_MS);
+  }
+  // Where the frame is let go of as a page (the desktop app reloading), the last moment is kept too.
+  addEventListener("pagehide", () => {
+    notePlace();
+    storePlaces();
+  });
   /** A line to go to once the file it is in opens. */
   let pendingLine: { file: string; line: number } | null = null;
   /** The last build's problems, for marking those of each file the editor opens. */
@@ -941,10 +1012,8 @@ export function startView(host: HostBridge<TexDocument>) {
   // --- The host's document ------------------------------------------------------------------------------------------
 
   function start(state: DocumentState<TexDocument>) {
-    if (editor && shownFile !== null) {
-      const { anchor, head } = editor.view.state.selection.main;
-      places.set(shownFile, { anchor, head, scrollTop: editor.view.scrollDOM.scrollTop });
-    }
+    notePlace();
+    storePlaces();
     editor?.view.destroy();
     const first = editor === null;
     shownFile = state.file ?? null;
@@ -968,6 +1037,7 @@ export function startView(host: HostBridge<TexDocument>) {
         wantMarkdown();
         changes.changed();
       },
+      onSelection: wantPlace,
       onCompile: compileNow,
       onTogglePreview: togglePreview,
       synonyms: { thesaurus: loadThesaurus, ask: prompt, report: showBanner },
@@ -984,19 +1054,23 @@ export function startView(host: HostBridge<TexDocument>) {
     sync.onSettled = tryCompile;
     changes.attach(editor.view, shownFile, state.document.text);
     editor.view.scrollDOM.addEventListener("scroll", wantFollow, { passive: true });
+    editor.view.scrollDOM.addEventListener("scroll", wantPlace, { passive: true });
     setMode(mode);
     retag();
     editor.view.dispatch({ effects: setProblems.of(problemsOfShownFile()) });
     fileTree?.showPreviewed(null);
-    const place = shownFile === null ? undefined : places.get(shownFile);
+    const key = placeKey();
+    const place = key === null ? undefined : places.get(key);
     const length = state.document.text.length;
     if (pendingLine && pendingLine.file === shownFile) {
       goToLine(pendingLine.line);
       pendingLine = null;
     } else if (place) {
-      editor.view.dispatch({ selection: { anchor: Math.min(place.anchor, length), head: Math.min(place.head, length) } });
-      const view = editor.view;
-      requestAnimationFrame(() => (view.scrollDOM.scrollTop = place.scrollTop));
+      // By the line's position rather than pixels: a new editor has measured little of the file yet.
+      editor.view.dispatch({
+        selection: { anchor: Math.min(place.anchor, length), head: Math.min(place.head, length) },
+        effects: EditorView.scrollIntoView(Math.min(place.top, length), { y: "start", yMargin: 0 }),
+      });
     } else if (!markdown) {
       // Start in the body, so that Visual mode opens with the preamble folded away.
       const body = /\\begin\{document\}[^\n]*\n?/.exec(state.document.text);

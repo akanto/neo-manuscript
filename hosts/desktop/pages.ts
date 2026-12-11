@@ -4,14 +4,16 @@
 export interface PageConfig {
   token: string;
   storage: Record<string, string>;
+  /** The project's folder, which the settings of one project are kept under. */
+  folder: string;
 }
 
 const escapeHtml = (text: string) => text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 const asScript = (value: unknown) => JSON.stringify(value).replace(/</g, "\\u003c");
 
 /** The editor on a document. */
-export function pageFor(token: string, title: string, storage: Record<string, string>): string {
-  const config: PageConfig = { token, storage };
+export function pageFor(token: string, title: string, folder: string, storage: Record<string, string>): string {
+  const config: PageConfig = { token, storage, folder };
   return `<!doctype html>
 <html><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
 <style>html,body{margin:0;height:100%}</style>

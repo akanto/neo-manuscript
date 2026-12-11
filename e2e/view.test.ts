@@ -472,6 +472,26 @@ for (const setup of setups) describe.skipIf(!setup.run)(`the view ${setup.name}`
     await expect(root.locator(".changed-dot").count()).resolves.toBe(0);
   }, 20_000);
 
+  // Mirador makes the view anew when its tab comes back after another; a reload of the plain page does the same.
+  test.skipIf(setup.mirador)("the editor comes back to where it was when the view is made again", async () => {
+    const topLine = () =>
+      root.locator(".cm-scroller").evaluate((scroller) => {
+        const top = scroller.getBoundingClientRect().top;
+        return [...scroller.querySelectorAll(".cm-line")].find((line) => line.getBoundingClientRect().bottom > top + 1)?.textContent ?? "";
+      });
+    await root.locator(".cm-scroller").evaluate((scroller) => {
+      const line = [...scroller.querySelectorAll(".cm-line")].find((candidate) => candidate.textContent?.includes("Method"))!;
+      scroller.scrollTop += line.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    });
+    await Bun.sleep(500);
+    const before = await topLine();
+    expect(before).not.toBe(await root.locator(".cm-line").first().textContent());
+    await page.reload();
+    await root.locator(".cm-content").waitFor({ timeout: 30_000 });
+    await Bun.sleep(500);
+    expect(await topLine()).toBe(before);
+  }, 40_000);
+
   test("nothing threw", () => {
     expect(errors).toEqual([]);
   });

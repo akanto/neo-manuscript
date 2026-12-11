@@ -11,14 +11,25 @@ declare global {
   }
 }
 
-const { token, storage: kept } = window.__neoManuscript;
+const { token, storage: kept, folder } = window.__neoManuscript;
 
 const post = (path: string, body: unknown) => fetch(path, { method: "POST", headers: { "x-token": token, "content-type": "application/json" }, body: JSON.stringify(body) });
 
+/** The settings that belong to one project, which the app keeps under the project's folder: they name its files. */
+const OF_PROJECT = new Set(["places"]);
+const stored = (key: string) => (OF_PROJECT.has(key) ? `${key} ${folder}` : key);
+
 /** The view's settings: kept in the page, and sent to the app, which keeps them between runs. */
 function appStorage(): Storage {
-  const items = new Map(Object.entries(kept));
-  const keep = (key: string, value: string | null) => void post("/storage", { key, value });
+  const items = new Map<string, string>();
+  for (const [key, value] of Object.entries(kept)) {
+    const name = key.split(" ", 1)[0]!;
+    if (!OF_PROJECT.has(name)) items.set(key, value);
+    else if (key === stored(name)) items.set(name, value);
+  }
+  // keepalive: a setting stored as the page reloads (another project opening) still arrives.
+  const keep = (key: string, value: string | null) =>
+    void fetch("/storage", { method: "POST", keepalive: true, headers: { "x-token": token, "content-type": "application/json" }, body: JSON.stringify({ key: stored(key), value }) });
   return {
     get length() {
       return items.size;

@@ -124,7 +124,7 @@ export function startServer({ port = 0, viewCode, storage, chooseProject, agents
       const html = (body: string) => new Response(body, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
       const post = request.method === "POST";
 
-      if (url.pathname === "/") return html(project ? pageFor(secret, project.name, storage.all()) : startPage(secret, Boolean(chooseProject)));
+      if (url.pathname === "/") return html(project ? pageFor(secret, project.name, project.folder, storage.all()) : startPage(secret, Boolean(chooseProject)));
       if (url.pathname === "/view.js") return new Response(await viewCode(), { headers: { "content-type": "text/javascript", "cache-control": "no-store" } });
       if (url.pathname === "/events") return events();
       if (url.pathname === "/open-project" && post) {

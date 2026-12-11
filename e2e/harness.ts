@@ -24,14 +24,16 @@ const BRIDGE = `
 (() => {
   const listeners = new Set();
   let latest;
-  const items = new Map();
+  // Kept in the tab's sessionStorage, so that a reload finds it as Mirador's view, made anew, finds the workspace's.
+  const items = new Map(JSON.parse(sessionStorage.getItem("neo-storage") ?? "[]"));
+  const keep = () => sessionStorage.setItem("neo-storage", JSON.stringify([...items]));
   const storage = {
     get length() { return items.size; },
     key: (i) => [...items.keys()][i] ?? null,
     getItem: (k) => items.has(k) ? items.get(k) : null,
-    setItem: (k, v) => { items.set(k, String(v)); },
-    removeItem: (k) => { items.delete(k); },
-    clear: () => items.clear(),
+    setItem: (k, v) => { items.set(k, String(v)); keep(); },
+    removeItem: (k) => { items.delete(k); keep(); },
+    clear: () => { items.clear(); keep(); },
   };
   const fileListeners = new Set();
   const emit = (state) => {
