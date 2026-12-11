@@ -20,7 +20,7 @@ import type { Problem } from "../core/build.ts";
 import { scan, type Token } from "./scan.ts";
 import { synonyms, type SynonymOptions } from "./synonyms.ts";
 import { assist, type AssistOptions } from "./assist.ts";
-import { visualMode, type FileReader, type PdfDrawer } from "./visual.ts";
+import { setPaper, visualMode, type FileReader, type PaperSetting, type PdfDrawer } from "./visual.ts";
 import { markdownLanguage, markdownVisual, mdBold, mdItalic, mdMath } from "./markdown.ts";
 
 export type Mode = "source" | "visual";
@@ -220,6 +220,8 @@ export interface EditorOptions {
   language: Language;
   readFile: FileReader | null;
   drawPdf: PdfDrawer | null;
+  /** The paper Visual mode draws a LaTeX file on, and how wide. */
+  paper: PaperSetting;
   onChange: (fromUser: boolean) => void;
   /** The selection moved, or the text changed under it. */
   onSelection?: () => void;
@@ -235,12 +237,15 @@ export interface EditorOptions {
 export interface Editor {
   view: EditorView;
   setMode(mode: Mode): void;
+  /** Draws Visual mode on another paper, or at another width. */
+  setPaper(paper: PaperSetting): void;
 }
 
 export function createEditor(options: EditorOptions): Editor {
   const modeCompartment = new Compartment();
   const markdown = options.language === "markdown";
-  const visual = (): Extension => (markdown ? markdownVisual(options.readFile) : visualMode(options.readFile, options.drawPdf));
+  let paper = options.paper;
+  const visual = (): Extension => (markdown ? markdownVisual(options.readFile) : visualMode(options.readFile, options.drawPdf, paper));
   const modeExtension = (mode: Mode): Extension =>
     mode === "visual" ? visual() : [lineNumbers(), highlightActiveLineGutter(), EditorView.editorAttributes.of({ class: "cm-source" })];
 
@@ -290,6 +295,10 @@ export function createEditor(options: EditorOptions): Editor {
     view,
     setMode(mode) {
       view.dispatch({ effects: modeCompartment.reconfigure(modeExtension(mode)) });
+    },
+    setPaper(next) {
+      paper = next;
+      view.dispatch({ effects: setPaper.of(next) });
     },
   };
 }

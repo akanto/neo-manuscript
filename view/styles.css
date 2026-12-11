@@ -44,6 +44,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .segmented button.on { background: var(--accent-bg) !important; color: var(--accent); font-weight: 600; }
 .changes { display: inline-flex; align-items: center; gap: 4px; }
 .toolbar .changes-toggle.on { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+.toolbar .measure-toggle { margin-left: 4px; font-size: 12px; }
+.toolbar .measure-toggle.on { background: var(--accent-bg); color: var(--accent); }
 .changes-menu { font: inherit; font-size: 12px; }
 .changes-note { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .changed-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--changed); flex: none; margin-left: auto; }
@@ -260,6 +262,19 @@ button:disabled { opacity: 0.5; cursor: default; }
 .cm-visual .cm-scroller { font-family: var(--serif); font-size: 16px; line-height: 1.6; }
 .cm-visual .cm-content { max-width: 46em; margin: 0 auto; padding-top: 24px; }
 .cm-visual .cm-line { padding: 0 28px; }
+/* The paper's measure: the text is one column wide, at the paper's font size, and what spans the columns (figure*,
+   table*, the title block) the whole text block, reaching out of the column on both sides as far as the editor allows.
+   The content box is the column: CodeMirror draws selections and estimates line heights from its width. */
+.cm-visual.cm-measure-paper .cm-scroller { font-size: var(--paper-font); container-type: inline-size; }
+.cm-visual.cm-measure-paper .cm-content { max-width: calc(var(--paper-column) + 56px); }
+.cm-visual.cm-measure-paper .cm-content > .cm-v-wide { --wide: max(100%, min(calc(var(--paper-text) + 56px), 100cqw)); box-sizing: border-box; width: var(--wide); max-width: none; margin-inline: calc((100% - var(--wide)) / 2); }
+.cm-visual.cm-measure-paper .cm-content > :is(.cm-v-math, .cm-v-figure, .cm-v-titleblock) { padding-inline: 28px; }
+/* The typeface of the document, as near as the machine has it. */
+.cm-visual.cm-face-computer-modern .cm-scroller { font-family: "Latin Modern Roman", "CMU Serif", "Computer Modern Serif", KaTeX_Main, Georgia, serif; }
+.cm-visual.cm-face-times .cm-scroller { font-family: "Times New Roman", Times, "TeX Gyre Termes", "Nimbus Roman", serif; }
+.cm-visual.cm-face-libertine .cm-scroller { font-family: "Linux Libertine O", "Libertinus Serif", "Linux Libertine", Georgia, serif; }
+.cm-visual.cm-face-palatino .cm-scroller { font-family: Palatino, "Palatino Linotype", "TeX Gyre Pagella", "Book Antiqua", serif; }
+.cm-visual.cm-face-charter .cm-scroller { font-family: Charter, "Bitstream Charter", "XCharter", serif; }
 .cm-visual .tok-command, .cm-visual .tok-atom, .cm-visual .tok-variable, .cm-visual .tok-bracket, .cm-visual .tok-math, .cm-visual .tok-meta, .cm-visual .tok-number { color: inherit; }
 .cm-visual .cm-v-command, .cm-visual .cm-v-markup, .cm-visual .cm-v-env { font-family: var(--mono); font-size: 0.82em; color: var(--command); }
 .cm-visual .cm-v-markup { color: var(--faint); }
@@ -322,6 +337,52 @@ button:disabled { opacity: 0.5; cursor: default; }
 .cm-v-figure { display: block; text-align: center; padding: 6px 0; cursor: pointer; }
 .cm-v-figure img, .cm-v-figure canvas { max-width: 80%; max-height: 360px; background: white; }
 .cm-v-figure-missing { font-family: system-ui, sans-serif; font-size: 12px; color: var(--muted); border: 1px dashed var(--line); border-radius: 6px; margin: 0 28px; }
+
+/* The looks of the classes. Numbers and labels come from visual.ts; this is how they are set. */
+.cm-v-runin { font-weight: 700; }
+/* IEEEtran */
+.cm-look-ieee .cm-v-title { font-size: 2.4em; line-height: 1.2; }
+.cm-look-ieee .cm-v-h1 { font-size: 1em; font-weight: 400; text-align: center; font-variant: small-caps; padding-top: 1em !important; }
+.cm-look-ieee .cm-v-h2, .cm-look-ieee .cm-v-h3 { font-size: 1em; font-weight: 400; font-style: italic; }
+.cm-look-ieee .cm-v-h3 { padding-top: 0.2em !important; }
+.cm-look-ieee .cm-v-abstract { font-weight: 700; font-size: 0.9em; padding-left: 28px !important; padding-right: 28px !important; }
+.cm-look-ieee .cm-v-runin { font-style: italic; }
+.cm-look-ieee .cm-v-caption { font-size: 0.9em; }
+.cm-look-ieee .cm-v-caption-label { font-weight: 400; }
+.cm-look-ieee .cm-v-capline-table { text-align: center; }
+.cm-look-ieee .cm-v-caption-table { font-variant: small-caps; }
+.cm-look-ieee .cm-v-caption-label-table { display: block; font-variant: small-caps; font-size: 0.9em; }
+.cm-look-ieee .cm-v-env-heading { font-variant: small-caps; font-weight: 400; }
+/* acmart */
+.cm-look-acm .cm-v-titleblock { text-align: left; }
+.cm-look-acm .cm-v-title { font-weight: 700; font-size: 2em; }
+.cm-look-acm .cm-v-h1 { font-size: 1.15em; text-transform: uppercase; }
+.cm-look-acm .cm-v-h2 { font-size: 1.05em; }
+.cm-look-acm .cm-v-h3 { font-size: 1em; }
+.cm-look-acm .cm-v-env-heading { text-align: left; text-transform: uppercase; }
+.cm-look-acm .cm-v-abstract { padding-left: 28px !important; padding-right: 28px !important; font-size: 1em; }
+/* Springer's llncs */
+.cm-look-llncs .cm-v-title { font-weight: 700; font-size: 1.6em; }
+.cm-look-llncs .cm-v-h1 { font-size: 1.2em; }
+.cm-look-llncs .cm-v-h2 { font-size: 1.05em; }
+.cm-look-llncs .cm-v-h3 { font-size: 1em; }
+.cm-look-llncs .cm-v-abstract { font-size: 0.9em; padding-left: calc(28px + 1.5em) !important; padding-right: calc(28px + 1.5em) !important; }
+.cm-look-llncs .cm-v-caption { font-size: 0.9em; }
+/* REVTeX */
+.cm-look-revtex .cm-v-title { font-size: 1.5em; }
+.cm-look-revtex .cm-v-h1 { font-size: 0.9em; text-transform: uppercase; text-align: center; }
+.cm-look-revtex .cm-v-h2 { font-size: 1em; text-align: center; }
+.cm-look-revtex .cm-v-h3 { font-size: 1em; font-style: italic; }
+.cm-look-revtex .cm-v-abstract { font-size: 0.9em; padding-left: calc(28px + 2em) !important; padding-right: calc(28px + 2em) !important; }
+.cm-look-revtex .cm-v-caption { font-size: 0.9em; }
+.cm-look-revtex .cm-v-caption-label { font-weight: 400; }
+/* Elsevier's elsarticle */
+.cm-look-elsarticle .cm-v-title { font-weight: 700; font-size: 1.6em; }
+.cm-look-elsarticle .cm-v-h1 { font-size: 1.15em; }
+.cm-look-elsarticle .cm-v-h2 { font-size: 1.05em; }
+.cm-look-elsarticle .cm-v-h3 { font-size: 1em; }
+.cm-look-elsarticle .cm-v-env-abstract { text-align: left; border-top: 1px solid var(--fg); padding-top: 0.4em; margin-top: 0.6em; }
+.cm-look-elsarticle .cm-v-abstract { padding-left: 28px !important; padding-right: 28px !important; font-size: 1em; }
 
 /* The synonym popup over a selected word; CodeMirror makes it a .cm-tooltip, whose own colours this overrides. */
 .cm-editor .cm-tooltip.syn-panel { width: 330px; max-height: 300px; display: flex; flex-direction: column; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px light-dark(rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.5)); font: 12px system-ui, -apple-system, sans-serif; overflow: hidden; }

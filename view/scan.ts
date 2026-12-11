@@ -21,7 +21,7 @@ export type Token =
 const COMMANDS: Record<string, { args: number; inside: boolean; optional?: boolean; star?: boolean }> = {};
 const define = (names: string, spec: (typeof COMMANDS)[string]) => names.split(" ").forEach((name) => (COMMANDS[name] = spec));
 define("part chapter section subsection subsubsection paragraph subparagraph", { args: 1, inside: true, optional: true, star: true });
-define("textbf textit emph underline texttt textsc textsf textrm textup textsl textmd mbox caption footnote title author date thanks", { args: 1, inside: true, optional: true });
+define("textbf textit emph underline texttt textsc textsf textrm textup textsl textmd mbox caption footnote title author date thanks keywords", { args: 1, inside: true, optional: true });
 define("label ref eqref autoref pageref nameref cref Cref url input include bibliography bibliographystyle", { args: 1, inside: false });
 define("cite citep citet citeauthor citeyear nocite parencite textcite autocite", { args: 1, inside: false, optional: true, star: true });
 define("includegraphics", { args: 1, inside: false, optional: true, star: true });

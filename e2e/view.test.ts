@@ -76,6 +76,27 @@ for (const setup of setups) describe.skipIf(!setup.run)(`the view ${setup.name}`
     await root.locator(".build-status", { hasText: /2 pages, 0 errors/ }).waitFor({ timeout: 30_000 });
   }, 40_000);
 
+  test("Visual mode draws in its own look until Paper draws it at the paper's measure, size and typeface", async () => {
+    // examples/paper.tex is an 11pt article: with Paper on, 11pt is drawn at 17.6px, as 10pt is at 16px.
+    const fontSize = () => root.locator(".cm-visual .cm-scroller").evaluate((scroller) => getComputedStyle(scroller).fontSize);
+    const toggle = root.locator(".measure-toggle");
+    expect(await root.locator(".cm-visual.cm-measure-comfortable").count()).toBe(1);
+    expect(await root.locator(".cm-visual[class*=cm-face-]").count()).toBe(0);
+    await expect(toggle.getAttribute("class")).resolves.not.toContain(" on");
+    await expect(fontSize()).resolves.toBe("16px");
+    await toggle.click();
+    expect(await root.locator(".cm-visual.cm-measure-paper.cm-look-article.cm-face-computer-modern").count()).toBe(1);
+    await expect(fontSize()).resolves.toBe("17.6px");
+    await toggle.click();
+    expect(await root.locator(".cm-visual.cm-measure-comfortable").count()).toBe(1);
+    await expect(fontSize()).resolves.toBe("16px");
+    // Source mode has no measure to choose.
+    await root.getByRole("button", { name: "Source" }).click();
+    expect(await toggle.isHidden()).toBe(true);
+    await root.getByRole("button", { name: "Visual" }).click();
+    expect(await toggle.isVisible()).toBe(true);
+  }, 20_000);
+
   test("clicking a formula shows its source to edit", async () => {
     const before = await root.locator(".cm-v-math-source").count();
     await root.locator(".cm-v-math").first().click();

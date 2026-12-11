@@ -17,7 +17,8 @@ import { commentStart, engineAskedFor, engineChange, type Engine } from "../core
 import { fileOfTag, lineForPlace, placeForLine, readSynctex, sourceForPlace, tagOf, type PagePlace, type Synctex } from "./synctex.ts";
 import { isTextFile, kindOf, looksLikeMarkdown, type ProjectState } from "../core/project.ts";
 import { unpackThesaurus, type Thesaurus } from "./thesaurus.ts";
-import { forgetFigures, redraw, setCitations } from "./visual.ts";
+import { forgetFigures, redraw, setCitations, type Measure, type PaperSetting } from "./visual.ts";
+import { DEFAULT_PAPER, paperOf, type Paper } from "../core/paper.ts";
 import packedThesaurus from "thesaurus:packed";
 import katexCss from "katex/dist/katex.min.css";
 
@@ -202,6 +203,84 @@ export function startView(host: HostBridge<TexDocument>) {
     visual: button("Visual", "Edit the document as it looks", () => setMode("visual")),
   };
   const modeSwitch = element("div", { className: "segmented" }, modeButtons.source, modeButtons.visual);
+
+  /**
+   * The paper Visual mode draws a LaTeX file on: the file's own preamble's, else the main file's. Visual mode draws in
+   * its own comfortable look until Paper is on; then lines wrap at the paper's column, in its size, typeface and look.
+   */
+  let measure: Measure = recall("measure") === "paper" ? "paper" : "comfortable";
+  let paper: Paper = DEFAULT_PAPER;
+  /** The main file's paper, read when a file without a preamble of its own opens; by the main file's path. */
+  let mainPaper: { file: string; paper: Paper } | null = null;
+  let paperTimer: ReturnType<typeof setTimeout> | null = null;
+  const paperSetting = (): PaperSetting => ({ paper, measure });
+  const measureButton = button("Paper", "", () => {
+    measure = measure === "paper" ? "comfortable" : "paper";
+    remember("measure", measure);
+    editor?.setPaper(paperSetting());
+    showMeasure();
+  }, "measure-toggle");
+  function showMeasure() {
+    measureButton.hidden = modeOfFile() !== "visual" || editorLanguage !== "latex";
+    measureButton.classList.toggle("on", measure === "paper");
+    const columns = paper.columns === 2 ? "two columns, " : "";
+    measureButton.title = measure === "paper"
+      ? `Drawn as on the paper (${paper.className}, ${columns}${paper.fontPt}pt): its column, size, typeface and look. Click for the comfortable view.`
+      : `Draw as on the paper (${paper.className}, ${columns}${paper.fontPt}pt): its column, size, typeface and look.`;
+  }
+  /** The main file, whose preamble names the paper of a file without one. */
+  const mainFile = () => project?.main ?? builtSource;
+  /** The paper of the text in the editor, from what is known now: its preamble, else the main file's as last read. */
+  function paperNow(text: string): Paper {
+    const own = paperOf(text);
+    if (own) return own;
+    const main = mainFile();
+    return main && mainPaper?.file === main ? mainPaper.paper : paper;
+  }
+  /** Draws on `next` when it differs from the paper drawn on. */
+  function usePaper(next: Paper) {
+    if (JSON.stringify(next) === JSON.stringify(paper)) return;
+    paper = next;
+    editor?.setPaper(paperSetting());
+    showMeasure();
+  }
+  /** The main file the paper of the file in the editor was last read from. */
+  let mainPaperRead: string | null = null;
+  /**
+   * Reads the main file's preamble for a file without one. Again on each file opened, as the main file may have
+   * changed on disk, and when the main file becomes known or another (Mirador names the project after the file opens).
+   */
+  async function readMainPaper() {
+    const shown = editor;
+    const main = mainFile();
+    if (!shown || editorLanguage !== "latex" || !host.readFile || !main || main === editingFile()) return;
+    if (paperOf(shown.view.state.doc.toString())) return;
+    mainPaperRead = main;
+    try {
+      const read = paperOf(await (await host.readFile(main)).text());
+      if (!read) return;
+      mainPaper = { file: main, paper: read };
+      if (editor === shown && mainFile() === main && !paperOf(shown.view.state.doc.toString())) usePaper(read);
+    } catch {
+      // No main file to read: the paper stays.
+    }
+  }
+  /** Reads the main file's paper again when the main file is another than the one it was read from. */
+  const mainMoved = () => {
+    if (mainFile() !== mainPaperRead) void readMainPaper();
+  };
+  /** The text changed: its preamble may name another paper. */
+  function wantPaper() {
+    if (paperTimer !== null) clearTimeout(paperTimer);
+    paperTimer = setTimeout(() => {
+      paperTimer = null;
+      if (!editor || editorLanguage !== "latex") return;
+      const text = editor.view.state.doc.toString();
+      const own = paperOf(text);
+      if (own && editingFile() === mainFile() && mainFile()) mainPaper = { file: mainFile()!, paper: own };
+      usePaper(paperNow(text));
+    }, AUTO_COMPILE_MS);
+  }
   const lastChange = element("span", { className: "last-change" });
 
   const codeButton = button("<code>T</code>", "Typewriter", run(code, mdCode));
@@ -212,6 +291,7 @@ export function startView(host: HostBridge<TexDocument>) {
     "span",
     { className: "edit-tools" },
     modeSwitch,
+    measureButton,
     element("span", { className: "sep" }),
     button("<b>B</b>", "Bold (⌘B)", run(bold, mdBold)),
     button("<i>I</i>", "Italic (⌘I)", run(italic, mdItalic)),
@@ -543,6 +623,7 @@ export function startView(host: HostBridge<TexDocument>) {
     modeButtons.visual.disabled = !hasVisual();
     editor?.setMode(shown);
     editor?.view.focus();
+    showMeasure();
   }
   setMode(mode);
 
@@ -815,6 +896,7 @@ export function startView(host: HostBridge<TexDocument>) {
       problems: named.problems.map((problem) => ({ ...problem, file: problem.file && fromBuild(problem.file) })),
     };
     builtSource = report.source;
+    mainMoved();
     showProblems(report.problems, failure);
     if (setCitations(report.citations)) editor?.view.dispatch({ effects: redraw.of(null) });
     if (report.pdf && report.at > shownReport) {
@@ -990,6 +1072,7 @@ export function startView(host: HostBridge<TexDocument>) {
     );
     host.project.onProject((state) => {
       project = state;
+      mainMoved();
       // For a host that names the file in the editor only here (Mirador), the editor follows its language.
       if (editor && lastState && languageOf(editingFile()) !== editorLanguage) start(lastState);
       // For a host that names the file in the editor only here, problems and SyncTeX follow it.
@@ -1022,6 +1105,12 @@ export function startView(host: HostBridge<TexDocument>) {
     hidePreview();
     editorPane.replaceChildren();
     const markdown = editorLanguage === "markdown";
+    if (!markdown) {
+      paper = paperNow(state.document.text);
+      const own = paperOf(state.document.text);
+      if (own && state.file && state.file === mainFile()) mainPaper = { file: state.file, paper: own };
+    }
+    mainPaperRead = null;
     editor = createEditor({
       parent: editorPane,
       text: state.document.text,
@@ -1030,8 +1119,10 @@ export function startView(host: HostBridge<TexDocument>) {
       // A figure's path is named from the main file's folder, as LaTeX names it; a Markdown image's from the file's own.
       readFile: host.readFile ? (path) => host.readFile!(markdown ? besideEditingFile(path) : mainFolder() + path) : null,
       drawPdf: drawFirstPage,
+      paper: paperSetting(),
       onChange: (fromUser) => {
         if (fromUser) sync?.typed();
+        wantPaper();
         showEngine();
         wantCompile();
         wantMarkdown();
@@ -1056,6 +1147,7 @@ export function startView(host: HostBridge<TexDocument>) {
     editor.view.scrollDOM.addEventListener("scroll", wantFollow, { passive: true });
     editor.view.scrollDOM.addEventListener("scroll", wantPlace, { passive: true });
     setMode(mode);
+    void readMainPaper();
     retag();
     editor.view.dispatch({ effects: setProblems.of(problemsOfShownFile()) });
     fileTree?.showPreviewed(null);

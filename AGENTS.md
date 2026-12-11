@@ -63,6 +63,13 @@ ln -s "$PWD" ~/.mirador/plugins/neo-manuscript
   progress text is one of `core/build.ts`'s, and the view shows it over the PDF. The view's engine menu (Auto, latexmk
   or Tectonic) writes or takes out the `% !TEX program` line (`engineChange` in `core/latex.ts`) in the main file, names
   what Auto builds with, and greys out latexmk when the host's `engines()` doesn't list it (the desktop app's `/engines`; Mirador's view can't tell).
+- **Visual mode's paper**: `paperOf` (`core/paper.ts`) reads the preamble's class, options, geometry and font packages
+  into a look (article, ieee, acm, llncs, revtex, elsarticle), columns, font size, text and column widths and a
+  typeface; a file without a `\documentclass` takes the main file's. Visual mode draws in its own comfortable look (the
+  app's serif at 16px, 46em, article's numbering) until the toolbar's Paper toggle is on. Then lines wrap at one
+  column's width, at the paper's size (16px for 10pt) and in its typeface, with `figure*`, `table*` and the title block
+  across the text width, and the class's look sets the headings, numbering and captions (`FORMATS` in `view/visual.ts`). Columns aren't drawn side by side: CodeMirror is one stream of lines,
+  and the PDF shows the real layout.
 - **Markdown**: `.md` and `.markdown` files are edited as Markdown and don't build; the preview pane renders them.
   A folder with no main file opens its README.md, else index.md, else its first Markdown file. A project with no
   `.tex` file at all doesn't build, and the agent is told it is Markdown.

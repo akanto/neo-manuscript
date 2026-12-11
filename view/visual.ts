@@ -1,7 +1,8 @@
-import { EditorState, RangeSet, StateEffect, StateField, type Extension, type Range, type Text } from "@codemirror/state";
+import { EditorState, Facet, RangeSet, StateEffect, StateField, type Extension, type Range, type Text } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import katex from "katex";
 import { SECTION_LEVELS } from "../core/latex.ts";
+import { DEFAULT_PAPER, type Paper, type PaperLook } from "../core/paper.ts";
 import { macrosOf, scan, type Span, type Token } from "./scan.ts";
 import { blockWidget, setChanges } from "./changes.ts";
 
@@ -73,15 +74,16 @@ class TextWidget extends SourceWidget {
 }
 
 class MathWidget extends SourceWidget {
-  constructor(readonly source: string, readonly display: boolean, readonly macros: Record<string, string>, readonly block: boolean, enter: number) {
+  constructor(readonly source: string, readonly display: boolean, readonly macros: Record<string, string>, readonly block: boolean, enter: number, readonly wide = false) {
     super(enter);
   }
   override eq(other: MathWidget) {
-    return other.source === this.source && other.display === this.display && other.block === this.block && other.enter === this.enter && sameMacros(other.macros, this.macros);
+    return other.source === this.source && other.display === this.display && other.block === this.block && other.enter === this.enter && other.wide === this.wide && sameMacros(other.macros, this.macros);
   }
   toDOM(view: EditorView) {
     const element = document.createElement(this.block ? "div" : "span");
     element.className = this.display ? "cm-v-math cm-v-math-display" : "cm-v-math";
+    if (this.wide) element.classList.add("cm-v-wide");
     renderMath(element, this.source, this.display, this.macros);
     return this.clickable(view, element);
   }
@@ -104,15 +106,15 @@ class MathPreviewWidget extends WidgetType {
 }
 
 class ImageWidget extends SourceWidget {
-  constructor(readonly path: string, readonly block: boolean, enter: number) {
+  constructor(readonly path: string, readonly block: boolean, enter: number, readonly wide = false) {
     super(enter);
   }
   override eq(other: ImageWidget) {
-    return other.path === this.path && other.block === this.block && other.enter === this.enter;
+    return other.path === this.path && other.block === this.block && other.enter === this.enter && other.wide === this.wide;
   }
   toDOM(view: EditorView) {
     const element = document.createElement(this.block ? "div" : "span");
-    element.className = "cm-v-figure";
+    element.className = this.wide ? "cm-v-figure cm-v-wide" : "cm-v-figure";
     const note = (text: string) => {
       element.textContent = text;
       element.classList.add("cm-v-figure-missing");
@@ -139,7 +141,7 @@ class TitleWidget extends SourceWidget {
   }
   toDOM(view: EditorView) {
     const element = document.createElement("div");
-    element.className = "cm-v-titleblock";
+    element.className = "cm-v-titleblock cm-v-wide";
     for (const [text, className] of [[this.title, "cm-v-title"], [this.author, "cm-v-author"], [this.date, "cm-v-date"]] as const) {
       if (!text) continue;
       const line = document.createElement("div");
@@ -161,7 +163,7 @@ class PreambleWidget extends SourceWidget {
   }
   toDOM(view: EditorView) {
     const element = document.createElement("div");
-    element.className = "cm-v-preamble";
+    element.className = "cm-v-preamble cm-v-wide";
     element.textContent = `Preamble · ${this.documentClass ? `${this.documentClass} · ` : ""}${this.lines} lines — click to edit`;
     return this.clickable(view, element);
   }
@@ -296,10 +298,86 @@ const SYMBOLS: Record<string, string> = {
 const LOGOS = new Set(["LaTeX", "TeX", "LaTeXe", "BibTeX"]);
 const DIM_COMMANDS = new Set(["noindent", "centering", "newpage", "clearpage", "cleardoublepage", "medskip", "bigskip", "smallskip", "hfill", "vfill", "tableofcontents", "listoffigures", "listoftables", "raggedright", "raggedleft", "par", "linebreak", "pagebreak", "appendix", "printbibliography", "vspace", "hspace", "usepackage", "newcommand", "renewcommand", "providecommand", "DeclareMathOperator", "bibliography", "bibliographystyle", "input", "include"]);
 const LISTS = new Set(["itemize", "enumerate", "description"]);
-const FLOAT_LABEL: Record<string, string> = { figure: "Figure", "figure*": "Figure", table: "Table", "table*": "Table" };
-/** Environments that print a heading of their own. */
-const HEADED: Record<string, string> = { abstract: "Abstract", thebibliography: "References" };
-const BLOCK_CLASS: Record<string, string> = { center: "cm-v-center", quote: "cm-v-quote", quotation: "cm-v-quote", verse: "cm-v-quote", abstract: "cm-v-abstract", flushright: "cm-v-right" };
+type FloatKind = "figure" | "table";
+/** The floats that count: figure* and table* count with figure and table, but are drawn the whole text width. */
+const FLOAT_KIND: Record<string, FloatKind> = { figure: "figure", "figure*": "figure", table: "table", "table*": "table" };
+const BLOCK_CLASS: Record<string, string> = { center: "cm-v-center", quote: "cm-v-quote", quotation: "cm-v-quote", verse: "cm-v-quote", abstract: "cm-v-abstract", IEEEkeywords: "cm-v-abstract cm-v-keywords", flushright: "cm-v-right" };
+
+// --- The look of each class: how it numbers and labels --------------------------------------------------------------
+
+type Numeral = "arabic" | "roman" | "alpha";
+
+/** How one level of section is numbered: its numeral, whether the number shows its parents' ("1.1") and what follows. */
+interface Level {
+  numeral: Numeral;
+  joined: boolean;
+  after: string;
+}
+
+/** How a float's caption is labelled: "Figure 1:", "Fig. 1.", "TABLE I". */
+interface CaptionFormat {
+  label: string;
+  numeral: Numeral;
+  after: string;
+}
+
+interface LookFormat {
+  /** Section, subsection and subsubsection. */
+  levels: [Level, Level, Level];
+  /** What goes before a subsection's and a subsubsection's part of the number \ref gives: IEEEtran's "II-A1". */
+  refJoin: [string, string];
+  figure: CaptionFormat;
+  table: CaptionFormat;
+  /** What the abstract's heading reads; none when empty. */
+  abstract: string;
+  /** Whether the abstract's heading runs into its first line. */
+  runIn: boolean;
+}
+
+const level = (numeral: Numeral, joined: boolean, after: string): Level => ({ numeral, joined, after });
+const caption = (label: string, after: string, numeral: Numeral = "arabic"): CaptionFormat => ({ label, numeral, after });
+const DECIMAL: Level = level("arabic", true, "");
+const DECIMAL_LEVELS: LookFormat["levels"] = [DECIMAL, DECIMAL, DECIMAL];
+const OUTLINE_LEVELS: LookFormat["levels"] = [level("roman", false, "."), level("alpha", false, "."), level("arabic", false, ")")];
+
+const FORMATS: Record<PaperLook, LookFormat> = {
+  article: { levels: DECIMAL_LEVELS, refJoin: [".", "."], figure: caption("Figure", ":"), table: caption("Table", ":"), abstract: "Abstract", runIn: false },
+  ieee: { levels: OUTLINE_LEVELS, refJoin: ["-", ""], figure: caption("Fig.", "."), table: caption("TABLE", "", "roman"), abstract: "Abstract\u2014", runIn: true },
+  acm: { levels: DECIMAL_LEVELS, refJoin: [".", "."], figure: caption("Figure", ":"), table: caption("Table", ":"), abstract: "ABSTRACT", runIn: false },
+  llncs: { levels: DECIMAL_LEVELS, refJoin: [".", "."], figure: caption("Fig.", "."), table: caption("Table", "."), abstract: "Abstract.", runIn: true },
+  revtex: { levels: OUTLINE_LEVELS, refJoin: [".", "."], figure: caption("FIG.", "."), table: caption("TABLE", ".", "roman"), abstract: "", runIn: false },
+  elsarticle: { levels: [level("arabic", true, "."), level("arabic", true, "."), level("arabic", true, ".")], refJoin: [".", "."], figure: caption("Figure", ":"), table: caption("Table", ":"), abstract: "Abstract", runIn: false },
+};
+
+function numeral(style: Numeral, n: number): string {
+  if (style === "alpha") return String.fromCharCode(64 + ((n - 1) % 26) + 1);
+  if (style === "arabic") return String(n);
+  let rest = n;
+  let out = "";
+  for (const [value, letters] of [[1000, "M"], [900, "CM"], [500, "D"], [400, "CD"], [100, "C"], [90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]] as const) {
+    while (rest >= value) {
+      out += letters;
+      rest -= value;
+    }
+  }
+  return out;
+}
+
+/** A section's number as its heading shows it, and as \ref gives it. `depth` counts from the chapter when there are chapters. */
+function sectionNumber(format: LookFormat, counters: number[], depth: number, hasChapters: boolean): { shown: string; ref: string } {
+  const levelAt = (index: number) => format.levels[Math.min(index - (hasChapters ? 1 : 0), 2)] ?? DECIMAL;
+  const parts = counters.slice(0, depth + 1).map((count, index) => numeral(levelAt(index).numeral, count));
+  const own = levelAt(depth);
+  return { shown: `${own.joined ? parts.join(".") : parts.at(-1)}${own.after}\u2002`, ref: parts.reduce((ref, part, index) => ref + (index === 0 ? "" : (format.refJoin[Math.min(index - (hasChapters ? 1 : 0), 2) - 1] ?? ".")) + part, "") };
+}
+
+/** What a heading environment (the abstract, the keywords) prints in place of its \begin line, if anything. */
+function headingOf(format: LookFormat, look: PaperLook, name: string): { text: string; runIn: boolean } | null {
+  if (name === "abstract") return { text: format.abstract, runIn: format.runIn };
+  if (name === "IEEEkeywords" && look === "ieee") return { text: "Index Terms\u2014", runIn: true };
+  if (name === "thebibliography") return { text: "References", runIn: false };
+  return null;
+}
 
 interface Built {
   decorations: DecorationSet;
@@ -337,7 +415,10 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
   const atomic: Range<Decoration>[] = [];
   const hide = (from: number, to: number, widget?: WidgetType, block = false) => {
     if (from >= to && !widget) return;
-    if (widget && block) widget = blockWidget(state, from, to, widget);
+    if (widget && block) {
+      widget = blockWidget(state, from, to, widget);
+      blocks.push({ from, to });
+    }
     const decoration = Decoration.replace(widget ? { widget, block } : {});
     decorations.push(decoration.range(from, to));
     atomic.push(decoration.range(from, to));
@@ -346,6 +427,12 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
     if (from < to && className) decorations.push(Decoration.mark({ class: className }).range(from, to));
   };
   const lineClass = (position: number, className: string) => decorations.push(Decoration.line({ class: className }).range(doc.lineAt(position).from));
+  // The paper's look only with the paper measure: the comfortable one draws every class as article.
+  const { paper: setOn, measure } = state.field(paperField);
+  const paper = measure === "paper" ? setOn : { ...setOn, look: "article" as const };
+  const format = FORMATS[paper.look];
+  // Where block widgets stand, which take no line decoration.
+  const blocks: { from: number; to: number }[] = [];
 
   // The title block's parts, which the preamble holds.
   const metadata: Record<"title" | "author" | "date", string> = { title: "", author: "", date: "" };
@@ -356,34 +443,47 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
   // Numbers for sections, equations, figures, tables and bibliography items, so references can show them.
   const labels = new Map<string, string>();
   const bibitems = new Map<string, number>();
+  /** The number each section heading shows, by where the command starts. */
+  const sectionNumbers = new Map<number, string>();
+  /** The number of each figure and table, by where its \begin starts. */
+  const floatNumbers = new Map<number, string>();
+  /** The lines of figure* and table*, which are drawn the whole text width. */
+  const wideLines: number[] = [];
+  const hasChapters = tokens.some((token) => token.kind === "command" && token.name === "chapter");
   {
     const counters = [0, 0, 0, 0];
     let equation = 0;
     let lastNumbered = "";
     let bib = 0;
     // Figures and tables count apart (figure* with figure), and a label inside one names its number.
-    const floats: Record<string, number> = { Figure: 0, Table: 0 };
-    const openFloats: string[] = [];
-    const hasChapters = tokens.some((token) => token.kind === "command" && token.name === "chapter");
+    const floats: Record<FloatKind, number> = { figure: 0, table: 0 };
+    const openFloats: { name: string; begin: Token; number: string }[] = [];
     for (const token of tokens) {
       if (token.kind === "command" && SECTION_LEVELS.includes(token.name as never) && !token.star && token.args[0]) {
         const depth = (hasChapters ? ["chapter", "section", "subsection", "subsubsection"] : ["section", "subsection", "subsubsection"]).indexOf(token.name);
         if (depth !== -1) {
           counters[depth]!++;
           counters.fill(0, depth + 1);
-          lastNumbered = counters.slice(0, depth + 1).join(".");
-          if (hasChapters && depth === 0) floats.Figure = floats.Table = 0;
+          const { shown, ref } = sectionNumber(format, counters, depth, hasChapters);
+          sectionNumbers.set(token.from, shown);
+          lastNumbered = ref;
+          if (hasChapters && depth === 0) floats.figure = floats.table = 0;
         }
-      } else if (token.kind === "begin" && FLOAT_LABEL[token.name]) {
-        const kind = FLOAT_LABEL[token.name]!;
-        floats[kind]!++;
-        openFloats.push(hasChapters ? `${counters[0]}.${floats[kind]}` : String(floats[kind]));
-      } else if (token.kind === "end" && FLOAT_LABEL[token.name]) openFloats.pop();
-      else if (token.kind === "math" && token.env && !token.env.endsWith("*") && token.env !== "displaymath" && token.env !== "math") {
+      } else if (token.kind === "begin" && FLOAT_KIND[token.name]) {
+        const kind = FLOAT_KIND[token.name]!;
+        floats[kind]++;
+        const own = numeral(format[kind].numeral, floats[kind]);
+        const number = hasChapters ? `${counters[0]}.${own}` : own;
+        floatNumbers.set(token.from, number);
+        openFloats.push({ name: token.name, begin: token, number });
+      } else if (token.kind === "end" && FLOAT_KIND[token.name]) {
+        const open = openFloats.pop();
+        if (open && open.name.endsWith("*")) for (let line = doc.lineAt(open.begin.from).number; line <= doc.lineAt(token.to).number; line++) wideLines.push(line);
+      } else if (token.kind === "math" && token.env && !token.env.endsWith("*") && token.env !== "displaymath" && token.env !== "math") {
         equation++;
         const label = /\\label\s*\{([^}]*)\}/.exec(text(token.inner));
         if (label) labels.set(label[1]!, String(equation));
-      } else if (token.kind === "command" && token.name === "label" && token.args[0]) labels.set(text(token.args[0]), openFloats.at(-1) ?? lastNumbered);
+      } else if (token.kind === "command" && token.name === "label" && token.args[0]) labels.set(text(token.args[0]), openFloats.at(-1)?.number ?? lastNumbered);
       else if (token.kind === "command" && token.name === "bibitem" && token.args[0]) bibitems.set(text(token.args[0]).trim(), ++bib);
     }
   }
@@ -397,9 +497,9 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
   }
 
   const environments: { name: string; begin: Token; item: number }[] = [];
-  const counters = [0, 0, 0, 0];
   let footnotes = 0;
-  const hasChapters = tokens.some((token) => token.kind === "command" && token.name === "chapter");
+  /** Whether the drawing is inside a figure* or table*. */
+  const inWide = () => environments.some((env) => env.name === "figure*" || env.name === "table*");
 
   for (const token of tokens) {
     if (!preambleShown && token.from < preambleEnd) continue;
@@ -426,7 +526,7 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
           break;
         }
         const lines = token.display ? aloneOnLines(doc, token.from, token.to) : null;
-        if (lines) hide(lines.from, lines.to, new MathWidget(source, true, macros, true, enter + (token.from - lines.from)), true);
+        if (lines) hide(lines.from, lines.to, new MathWidget(source, true, macros, true, enter + (token.from - lines.from), inWide()), true);
         else hide(token.from, token.to, new MathWidget(source, token.display, macros, false, enter));
         break;
       }
@@ -442,10 +542,20 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
           mark(token.from, token.to, "cm-v-env");
           break;
         }
-        const heading = HEADED[token.name];
-        const label = heading ?? FLOAT_LABEL[token.name] ?? (list ? "" : token.name);
-        hide(lines.from, lines.to, new TextWidget(label, heading ? "cm-v-env-heading" : "cm-v-envtag", token.from - lines.from + 1));
+        const heading = headingOf(format, paper.look, token.name);
+        const kind = FLOAT_KIND[token.name];
+        // A run-in heading goes in front of the environment's first line instead.
+        const label = heading ? (heading.runIn ? "" : heading.text) : kind ? (kind === "figure" ? "Figure" : "Table") : list ? "" : token.name;
+        const className = heading && !heading.runIn ? `cm-v-env-heading cm-v-env-${token.name}` : "cm-v-envtag";
+        hide(lines.from, lines.to, new TextWidget(label, className, token.from - lines.from + 1));
         lineClass(token.from, label ? "cm-v-envline" : "cm-v-collapsed");
+        if (heading?.runIn && heading.text) {
+          let first = doc.lineAt(argsEnd).number + 1;
+          while (first <= doc.lines && doc.line(first).text.trim() === "") first++;
+          if (first <= doc.lines && !/^\s*\\end\s*\{/.test(doc.line(first).text)) {
+            decorations.push(Decoration.widget({ widget: new TextWidget(heading.text, "cm-v-runin", 0), side: -1 }).range(doc.line(first).from));
+          }
+        }
         break;
       }
 
@@ -483,15 +593,21 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
             mark(arg.to, token.to, "cm-v-markup");
             break;
           }
-          const depth = (hasChapters ? ["chapter", "section", "subsection", "subsubsection"] : ["section", "subsection", "subsubsection"]).indexOf(name);
-          let number = "";
-          if (depth !== -1 && !token.star) {
-            counters[depth]!++;
-            counters.fill(0, depth + 1);
-            number = `${counters.slice(0, depth + 1).join(".")} `;
-          }
+          const number = sectionNumbers.get(token.from) ?? "";
           hide(token.from, arg.from, number ? new TextWidget(number, "cm-v-secnum", arg.from - token.from) : undefined);
           hide(arg.to, token.to);
+          break;
+        }
+        // llncs and acmart print \keywords as a run-in line; other classes that define it do much the same.
+        if (name === "keywords" && arg) {
+          mark(arg.from, arg.to, "cm-v-keywords");
+          if (shown) {
+            mark(token.from, arg.from, "cm-v-markup");
+            mark(arg.to, token.to, "cm-v-markup");
+          } else {
+            hide(token.from, arg.from, new TextWidget("Keywords: ", "cm-v-runin", arg.from - token.from));
+            hide(arg.to, token.to);
+          }
           break;
         }
         if (name in MARK_CLASS && arg) {
@@ -514,14 +630,17 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
           break;
         }
         if ((name === "footnote" || name === "caption" || name === "thanks") && arg) {
-          const float = environments.findLast((env) => FLOAT_LABEL[env.name]);
-          const prefix = name === "footnote" ? `${++footnotes}` : name === "caption" ? `${float ? FLOAT_LABEL[float.name] : "Caption"}: ` : "*";
-          mark(arg.from, arg.to, name === "caption" ? "cm-v-caption" : "cm-v-footnote");
+          const float = environments.findLast((env) => FLOAT_KIND[env.name]);
+          const kind = float ? FLOAT_KIND[float.name]! : "figure";
+          const captionFormat = format[kind];
+          const prefix = name === "footnote" ? `${++footnotes}` : name === "caption" ? (float ? `${captionFormat.label} ${floatNumbers.get(float.begin.from)}${captionFormat.after}${captionFormat.after ? " " : ""}` : "Caption: ") : "*";
+          if (name === "caption") lineClass(token.from, `cm-v-capline cm-v-capline-${float ? kind : "none"}`);
+          mark(arg.from, arg.to, name === "caption" ? `cm-v-caption cm-v-caption-${float ? kind : "none"}` : "cm-v-footnote");
           if (shown) {
             mark(token.from, arg.from, "cm-v-markup");
             mark(arg.to, token.to, "cm-v-markup");
           } else {
-            hide(token.from, arg.from, new TextWidget(prefix, name === "caption" ? "cm-v-caption-label" : "cm-v-footnote-mark", arg.from - token.from));
+            hide(token.from, arg.from, new TextWidget(prefix, name === "caption" ? `cm-v-caption-label cm-v-caption-label-${float ? kind : "none"}` : "cm-v-footnote-mark", arg.from - token.from));
             hide(arg.to, token.to);
           }
           break;
@@ -542,7 +661,7 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
           hide(token.from, token.to, new TextWidget(name === "citeauthor" ? shownKeys : `[${shownKeys}]`, resolved ? "cm-v-chip cm-v-cite" : "cm-v-chip cm-v-cite cm-v-unresolved", 0, keys.join(", ")));
         } else if (name === "includegraphics" && arg) {
           const lines = aloneOnLines(doc, token.from, token.to);
-          if (lines) hide(lines.from, lines.to, new ImageWidget(text(arg).trim(), true, token.from - lines.from), true);
+          if (lines) hide(lines.from, lines.to, new ImageWidget(text(arg).trim(), true, token.from - lines.from, inWide()), true);
           else hide(token.from, token.to, new ImageWidget(text(arg).trim(), false, 0));
         } else if (name === "maketitle") {
           const lines = aloneOnLines(doc, token.from, token.to);
@@ -568,11 +687,50 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
       }
     }
   }
+  for (const number of wideLines) {
+    const line = doc.line(number);
+    if (!blocks.some((block) => block.from <= line.from && line.from < block.to)) lineClass(line.from, "cm-v-wide");
+  }
   return { decorations: Decoration.set(decorations, true), atomic: Decoration.set(atomic, true) };
 }
 
 /** Asks the decorations to be drawn again, as when the figures were read anew after a build. */
 export const redraw = StateEffect.define<null>();
+
+/** How wide Visual mode draws: at the paper's measure, or at the comfortable reading width. */
+export type Measure = "paper" | "comfortable";
+export interface PaperSetting {
+  paper: Paper;
+  measure: Measure;
+}
+
+/** Sets the paper the editor draws on, and how wide. */
+export const setPaper = StateEffect.define<PaperSetting>();
+/** The paper's points on screen: 10pt text is drawn at 16px, and widths in proportion. */
+const PX_PER_PT = 1.6;
+
+/** The setting the editor starts with. */
+const startingPaper = Facet.define<PaperSetting, PaperSetting>({ combine: (values) => values[0] ?? { paper: DEFAULT_PAPER, measure: "comfortable" } });
+
+/** The paper and measure now drawn; the look is read from it by build(), as it changes the numbering. */
+const paperField = StateField.define<PaperSetting>({
+  create: (state) => state.facet(startingPaper),
+  update(value, transaction) {
+    for (const effect of transaction.effects) if (effect.is(setPaper)) value = effect.value;
+    return value;
+  },
+  provide: (field) =>
+    EditorView.editorAttributes.from(field, ({ paper, measure }) => {
+      const pt = paper.fontPt > 0 ? paper.fontPt : 10;
+      // In px, not em: an em is each line's own font size, and a heading's line would get a wider measure than the body's.
+      const px = (width: number) => `${Math.round(width * PX_PER_PT * 1000) / 1000}px`;
+      return {
+        // The comfortable measure is Visual mode's own: the app's serif, and article's look whatever the class.
+        class: measure === "paper" ? `cm-look-${paper.look} cm-face-${paper.typeface} cm-measure-paper${paper.columns === 2 ? " cm-columns-2" : ""}` : "cm-look-article cm-measure-comfortable",
+        style: `--paper-font: ${Math.round(pt * PX_PER_PT * 1000) / 1000}px; --paper-column: ${px(paper.columnWidthPt)}; --paper-text: ${px(paper.textWidthPt)}`,
+      };
+    }),
+});
 
 const visualField = StateField.define<{ scanned: Scanned; built: Built }>({
   create(state) {
@@ -581,7 +739,7 @@ const visualField = StateField.define<{ scanned: Scanned; built: Built }>({
   },
   update(value, transaction) {
     const read = transaction.docChanged ? scanned(transaction.state) : value.scanned;
-    if (!transaction.docChanged && !transaction.selection && !transaction.effects.some((effect) => effect.is(redraw) || effect.is(setChanges))) return value;
+    if (!transaction.docChanged && !transaction.selection && !transaction.effects.some((effect) => effect.is(redraw) || effect.is(setChanges) || effect.is(setPaper))) return value;
     return { scanned: read, built: build(transaction.state, read) };
   },
   provide: (field) => [
@@ -590,7 +748,7 @@ const visualField = StateField.define<{ scanned: Scanned; built: Built }>({
   ],
 });
 
-export function visualMode(readFile: FileReader | null, drawPdf: PdfDrawer | null): Extension {
+export function visualMode(readFile: FileReader | null, drawPdf: PdfDrawer | null, paper: PaperSetting): Extension {
   services = { readFile, drawPdf };
-  return [visualField, EditorView.editorAttributes.of({ class: "cm-visual" })];
+  return [startingPaper.of(paper), paperField, visualField, EditorView.editorAttributes.of({ class: "cm-visual" })];
 }
