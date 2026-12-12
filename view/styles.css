@@ -17,7 +17,8 @@
   --warning-bg: light-dark(#fff6dd, #3a311a);
   --flash: light-dark(#fff1a8, #4d4420);
   --changed: light-dark(#2e9e5b, #56d38a);
-  --changed-bg: light-dark(#e3f6ea, #1d3a29);
+  /* Translucent: the selection is drawn under the text, and an opaque mark would hide it. */
+  --changed-bg: light-dark(rgb(46 158 91 / 0.14), rgb(86 211 138 / 0.16));
   --paper: light-dark(#e9e9ee, #0f1012);
   --serif: "Latin Modern Roman", "Computer Modern Serif", "CMU Serif", Charter, Georgia, "Times New Roman", serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
