@@ -1,10 +1,15 @@
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerCode from "pdfjs-dist/legacy/build/pdf.worker.min.mjs" with { type: "text" };
+import { iterableStreams } from "./streams.ts";
 import type { PagePlace } from "./synctex.ts";
 
+// pdf.js iterates streams with `for await`, which WebKit can't: here and in its worker, streams learn it first.
+iterableStreams();
 // The canvas frame loads nothing from the network, so pdf.js's worker comes from the bundle, as a blob.
-pdfjs.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([workerCode], { type: "text/javascript" }));
+pdfjs.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
+  new Blob([`(${iterableStreams.toString()})();\n`, workerCode], { type: "text/javascript" }),
+);
 
 /** Opens a PDF; destroying its loading task frees it, and its worker. */
 const open = (bytes: ArrayBuffer) => pdfjs.getDocument({ data: new Uint8Array(bytes) });
