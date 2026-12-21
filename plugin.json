@@ -1,7 +1,7 @@
 {
   "name": "neo-manuscript",
   "title": "NeoManuscript",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "api": 21,
   "app": {
     "host": "hosts/mirador/host.ts",
