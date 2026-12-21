@@ -99,6 +99,7 @@ function miradorParentPage(canvas: MiradorCanvas, assets: string) {
   const post = (message, transfer) => frame.contentWindow.postMessage(message, "*", transfer);
   window.__frameErrors = [];
   window.__prompts = [];
+  window.__links = [];
   let polling = false;
   const poll = async () => {
     if (polling) return;
@@ -117,6 +118,7 @@ function miradorParentPage(canvas: MiradorCanvas, assets: string) {
     if (m.kind === "shell-ready") post({ source: "mirador-canvas", kind: "page", document: page });
     if (m.kind === "error") { window.__frameErrors.push(m.message); console.log("FRAME ERROR: " + m.message); }
     if (m.kind === "app-ready") poll();
+    if (m.kind === "open-link") window.__links.push(m.href);
     if (m.kind === "app-apply") fetch("/apply", { method: "POST", body: JSON.stringify({ op: m.op, author: { kind: "you" } }) });
     if (m.kind === "app-run") fetch("/run", { method: "POST", body: JSON.stringify({ task: m.task }) });
     if (m.kind === "app-prompt") { window.__prompts.push(m.text); post({ source: "mirador-canvas", kind: "app-answer", requestId: m.requestId, value: null }); }

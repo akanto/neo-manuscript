@@ -70,6 +70,10 @@ ln -s "$PWD" ~/.mirador/plugins/neo-manuscript
   column's width, at the paper's size (16px for 10pt) and in its typeface, with `figure*`, `table*` and the title block
   across the text width, and the class's look sets the headings, numbering and captions (`FORMATS` in `view/visual.ts`). Columns aren't drawn side by side: CodeMirror is one stream of lines,
   and the PDF shows the real layout.
+- **Equation numbers (Visual mode)**: KaTeX numbers equations with a CSS counter, which would count only the displays
+  CodeMirror has drawn (the lines in sight). So `build()` in `view/visual.ts` counts them over the whole document
+  (`view/equations.ts`: rows, `\nonumber`, `\tag`, `subequations`, chapters), and each display starts the counter at its
+  own first number (`renderMath`); `\label` and `\eqref` take the same numbers.
 - **Markdown**: `.md` and `.markdown` files are edited as Markdown and don't build; the preview pane renders them.
   A folder with no main file opens its README.md, else index.md, else its first Markdown file. A project with no
   `.tex` file at all doesn't build, and the agent is told it is Markdown.
@@ -97,6 +101,15 @@ ln -s "$PWD" ~/.mirador/plugins/neo-manuscript
   common one, and sends a `git` event when HEAD or the tags move) and for Mirador from plugin API 21 (`gitRefs`,
   `readFileAt`, `changedSince` and `onGitChange` on `window.mirador`, which `hosts/mirador/project.ts` feature-detects),
   else the text as the view first opened the file: in an older Mirador, and in a folder that isn't a repository.
+- **Switching Source and Visual**: the mode buttons and the Paper toggle redraw the editor through `inPlace`
+  (`view/main.ts`): the cursor, or the top line when the cursor is out of sight, stays where it stood in the window.
+  `holdPlace` keeps it there while Visual mode's widgets are measured, and lets go on any input, cursor move, edit,
+  width change or scroll made elsewhere. `scrollPastEnd` lets the end of a file scroll up for it.
+- **Links**: the PDF's pages have a link layer from their Link annotations (`linkLayer` in `view/pdf.ts`): a web or mail
+  address is an `<a>`, a place within the document (`\ref`, `\cite`, the contents) scrolls there. Those and the Markdown
+  preview's links go through `openLinksOutside` (`view/links.ts`): to the host's `openLink` (the desktop app's
+  `/open-url`, which never opens the app's own address), else, in Mirador, the click falls through to Mirador's frame,
+  which opens the browser.
 - **Agents (Mirador)**: `app_state`, `apply` (`replace`, `insert`, `replace_lines`, `set_text`) and `app_run compile`.
 - **Mirador's view**: the project is the workspace, and paths are named from it, as the desktop app names them from its
   folder. The view lists it with `listFiles` (again on `onFiles`), opens a file with `open` (after a running build ends,

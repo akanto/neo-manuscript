@@ -133,7 +133,8 @@ export function startServer({ port = 0, viewCode, storage, chooseProject, agents
       }
       if (url.pathname === "/open-url" && post) {
         const { url: link } = (await request.json()) as { url: string };
-        if (/^https?:\/\//.test(link)) openExternal?.(link);
+        // A web page or an email address; never the app's own address, which carries the token.
+        if (/^(https?:\/\/|mailto:)/i.test(link) && !(URL.canParse(link) && new URL(link).host === url.host)) openExternal?.(link);
         return new Response("ok");
       }
       if (url.pathname === "/engines") return Response.json(installedEngines());

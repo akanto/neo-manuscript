@@ -11,6 +11,7 @@ import {
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  scrollPastEnd,
   type Command,
   type DecorationSet,
 } from "@codemirror/view";
@@ -263,6 +264,8 @@ export function createEditor(options: EditorOptions): Editor {
         search({ top: true }),
         highlightSelectionMatches(),
         EditorView.lineWrapping,
+        // The end of the file can scroll up the window, so that switching Source and Visual there keeps the cursor where it stands.
+        scrollPastEnd(),
         markdown ? markdownLanguage() : [StreamLanguage.define(stex), syntaxHighlighting(highlight)],
         problemField,
         flashField,

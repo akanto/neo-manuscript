@@ -218,6 +218,11 @@ button:disabled { opacity: 0.5; cursor: default; }
 .textLayer br::selection { background: transparent; }
 .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; -webkit-user-select: none; }
 .textLayer.selecting .endOfContent { top: 0; }
+.pdf-links { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.pdf-links > * { position: absolute; pointer-events: auto; cursor: pointer; }
+.pdf-links > :hover { background: rgb(0 100 255 / 0.12); }
+/* While text is being selected, a drag over a link goes on selecting. */
+.pdf-pages:has(.textLayer.selecting) .pdf-links > * { pointer-events: none; }
 
 /* Editor */
 .cm-editor { flex: 1; min-height: 0; height: 100%; }
@@ -330,6 +335,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .cm-v-math-source, .cm-v-math-source * { font-family: var(--mono); font-size: 0.85em; color: var(--math) !important; }
 .cm-v-math-error { color: var(--error); font-family: var(--mono); }
 .cm-v-math .katex-display { margin: 0.2em 0; }
+/* An equation's number as counted over the whole document (see renderMath), after its chapter's in a book. */
+.cm-v-math .katex .eqn-num::before { content: "(" var(--eqn-prefix, "") counter(katexEqnNo, var(--eqn-style, decimal)) ")"; }
 .cm-v-titleblock { text-align: center; padding: 1em 0 1.2em; cursor: pointer; }
 .cm-v-title { font-size: 1.8em; line-height: 1.25; }
 .cm-v-author, .cm-v-date { font-size: 1.1em; margin-top: 0.5em; }

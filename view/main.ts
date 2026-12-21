@@ -29,6 +29,10 @@ const PREVIEW_MS = 150;
 const MAX_PLACES = 50;
 /** How long the editor stays still before where it is gets stored. */
 const PLACE_STORE_MS = 400;
+/** How long a place is held after the lines' heights last changed, as they are measured and drawn. */
+const PLACE_SETTLES_MS = 1500;
+/** The longest a place is held while figures and maths keep changing the lines' heights. */
+const PLACE_SETTLES_MAX_MS = 5000;
 const AUTHOR: Record<Author["kind"], string> = { agent: "Agent", you: "You", outside: "Outside the editor" };
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { dataset?: Record<string, string> } = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
@@ -141,6 +145,87 @@ export function startView(host: HostBridge<TexDocument>) {
     const text = JSON.stringify(Object.fromEntries(stored));
     if (text !== recall("places")) remember("places", text);
   }
+  /**
+   * Where a position stands on the screen: the cursor's caret, by its height in the window (the toolbar above the editor
+   * may wrap anew, as Paper shows or hides), or the line at the top, by how far it is from the editor's top.
+   */
+  interface ScreenPlace {
+    position: number;
+    /** The caret's side at a line wrap, as the editor draws it: the end of the upper line, or the start of the next. */
+    side: -1 | 1;
+    caret: boolean;
+    offset: number;
+  }
+  /** Where the editor's window is now: the cursor where it is in sight, else the line at the top. */
+  function screenPlace(view: EditorView): ScreenPlace | null {
+    if (view.scrollDOM.clientHeight === 0) return null;
+    const top = view.scrollDOM.getBoundingClientRect().top;
+    const { head, assoc } = view.state.selection.main;
+    const side = assoc < 0 ? -1 : 1;
+    const caret = view.coordsAtPos(head, side);
+    if (caret && caret.top >= top && caret.bottom <= top + view.scrollDOM.clientHeight) return { position: head, side, caret: true, offset: caret.top };
+    const line = view.lineBlockAtHeight(Math.max(0, top - view.documentTop));
+    return { position: line.from, side: 1, caret: false, offset: line.top + view.documentTop - top };
+  }
+  /** Where a place stands now, measured as screenPlace measured it; null while its caret isn't drawn. */
+  function offsetNow(view: EditorView, place: ScreenPlace): number | null {
+    if (!place.caret) return view.lineBlockAt(place.position).top + view.documentTop - view.scrollDOM.getBoundingClientRect().top;
+    return view.coordsAtPos(place.position, place.side)?.top ?? null;
+  }
+  /**
+   * Keeps a place where it stands for a moment, as the editor measures its lines and Visual mode draws them (fonts,
+   * maths, figures): the estimate it scrolled by first would leave it elsewhere. It holds while the heights keep
+   * changing, up to a limit, and lets go when the user or the app takes over.
+   */
+  function holdPlace(view: EditorView, place: ScreenPlace) {
+    const scrollThere = () => {
+      const fromTop = place.caret ? place.offset - view.scrollDOM.getBoundingClientRect().top : place.offset;
+      view.dispatch({ effects: EditorView.scrollIntoView(place.position, { y: "start", yMargin: Math.max(0, fromTop) }) });
+    };
+    scrollThere();
+    const started = Date.now();
+    let until = started + PLACE_SETTLES_MS;
+    // Moving the cursor or typing goes elsewhere, as does going to a line, and a wider or narrower editor (another
+    // layout, a resize) lays the lines out anew: the place is let go then.
+    const { selection, doc } = view.state;
+    const width = view.scrollDOM.clientWidth;
+    let stopped = false;
+    const stop = () => (stopped = true);
+    const inputs = ["wheel", "pointerdown", "keydown", "touchstart"] as const;
+    for (const input of inputs) view.scrollDOM.addEventListener(input, stop, { passive: true, once: true });
+    // Where this left the scroll, and how tall the lines were: a scroll further than the lines grew is someone else's
+    // (dragging the scrollbar, the app going to a line), and lets the place go.
+    let left: { top: number; height: number } | null = null;
+    const check = () => {
+      const now = Date.now();
+      if (stopped || now > until || !view.dom.isConnected || !view.state.selection.eq(selection) || view.state.doc !== doc || view.scrollDOM.clientWidth !== width) {
+        for (const input of inputs) view.scrollDOM.removeEventListener(input, stop);
+        return;
+      }
+      const height = view.contentHeight;
+      if (left && height !== left.height) until = Math.min(started + PLACE_SETTLES_MAX_MS, Math.max(until, now + PLACE_SETTLES_MS));
+      if (left && Math.abs(view.scrollDOM.scrollTop - left.top) > Math.abs(height - left.height) + 1) stopped = true;
+      else if (view.scrollDOM.clientHeight > 0) {
+        const at = offsetNow(view, place);
+        if (at === null) {
+          scrollThere();
+          left = null;
+        } else {
+          if (Math.abs(at - place.offset) > 0.5) view.scrollDOM.scrollTop += at - place.offset;
+          left = { top: view.scrollDOM.scrollTop, height };
+        }
+      }
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  }
+  /** Redraws the editor some other way (Source or Visual, another paper) with the cursor, or the top line, where it stood. */
+  function inPlace(redraw: () => void) {
+    const view = editor?.view;
+    const place = view ? screenPlace(view) : null;
+    redraw();
+    if (view && place) holdPlace(view, place);
+  }
   /** Notes where the editor is now. */
   function notePlace() {
     const key = placeKey();
@@ -199,8 +284,8 @@ export function startView(host: HostBridge<TexDocument>) {
   };
 
   const modeButtons = {
-    source: button("Source", "Edit the LaTeX source", () => setMode("source")),
-    visual: button("Visual", "Edit the document as it looks", () => setMode("visual")),
+    source: button("Source", "Edit the LaTeX source", () => setMode("source", true)),
+    visual: button("Visual", "Edit the document as it looks", () => setMode("visual", true)),
   };
   const modeSwitch = element("div", { className: "segmented" }, modeButtons.source, modeButtons.visual);
 
@@ -217,7 +302,7 @@ export function startView(host: HostBridge<TexDocument>) {
   const measureButton = button("Paper", "", () => {
     measure = measure === "paper" ? "comfortable" : "paper";
     remember("measure", measure);
-    editor?.setPaper(paperSetting());
+    inPlace(() => editor?.setPaper(paperSetting()));
     showMeasure();
   }, "measure-toggle");
   function showMeasure() {
@@ -411,7 +496,8 @@ export function startView(host: HostBridge<TexDocument>) {
   function followEditor() {
     if (!editor || !scrollLock || layout !== "split") return;
     const scroller = editor.view.scrollDOM;
-    const range = scroller.scrollHeight - scroller.clientHeight;
+    // Without the room the editor leaves past the end of the file (scrollPastEnd): the last line in sight is its end.
+    const range = scroller.scrollHeight - scroller.clientHeight - editor.view.documentPadding.bottom;
     // At either end of the editor, the other side goes to its end too.
     const end = range <= 0 || scroller.scrollTop <= 0 ? 0 : scroller.scrollTop >= range - 1 ? 1 : null;
     const position = topPosition(editor.view);
@@ -611,7 +697,8 @@ export function startView(host: HostBridge<TexDocument>) {
   };
   const modeOfFile = () => (hasVisual() ? mode : "source");
 
-  function setMode(next: Mode) {
+  /** Draws the editor in a mode; a switch of the user's keeps the cursor, or the top line, where it stood in the window. */
+  function setMode(next: Mode, switched = false) {
     if (hasVisual()) {
       mode = next;
       remember("mode", next);
@@ -621,7 +708,8 @@ export function startView(host: HostBridge<TexDocument>) {
     modeButtons.visual.classList.toggle("on", shown === "visual");
     modeButtons.source.title = editorLanguage === "markdown" ? "Edit the Markdown source" : "Edit the LaTeX source";
     modeButtons.visual.disabled = !hasVisual();
-    editor?.setMode(shown);
+    if (switched) inPlace(() => editor?.setMode(shown));
+    else editor?.setMode(shown);
     editor?.view.focus();
     showMeasure();
   }
@@ -666,9 +754,11 @@ export function startView(host: HostBridge<TexDocument>) {
 
   // --- Preview ------------------------------------------------------------------------------------------------------
 
-  const viewer = new PdfViewer();
+  /** Opens a link of the PDF or the Markdown preview in the browser, where the host opens links itself. */
+  const openLink = host.openLink ? (url: string) => host.openLink!(url) : undefined;
+  const viewer = new PdfViewer(openLink);
   /** In place of the PDF for a Markdown file: the Markdown as it reads. Its images are read beside the file. */
-  const markdownPreview = new MarkdownPreview(host.readFile ? (path) => host.readFile!(besideEditingFile(path)) : null);
+  const markdownPreview = new MarkdownPreview(host.readFile ? (path) => host.readFile!(besideEditingFile(path)) : null, openLink);
   let auto = recall("auto") !== "off";
   const compileButton = button("▶ Compile", "Compile the PDF (⌘S or ⌘↵)", () => compileNow(), "primary");
   const autoBox = element("input", { type: "checkbox", checked: auto });
@@ -1163,6 +1253,7 @@ export function startView(host: HostBridge<TexDocument>) {
         selection: { anchor: Math.min(place.anchor, length), head: Math.min(place.head, length) },
         effects: EditorView.scrollIntoView(Math.min(place.top, length), { y: "start", yMargin: 0 }),
       });
+      holdPlace(editor.view, { position: Math.min(place.top, length), side: 1, caret: false, offset: 0 });
     } else if (!markdown) {
       // Start in the body, so that Visual mode opens with the preamble folded away.
       const body = /\\begin\{document\}[^\n]*\n?/.exec(state.document.text);

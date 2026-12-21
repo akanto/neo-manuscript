@@ -5,6 +5,7 @@ import { SECTION_LEVELS } from "../core/latex.ts";
 import { DEFAULT_PAPER, type Paper, type PaperLook } from "../core/paper.ts";
 import { macrosOf, scan, type Span, type Token } from "./scan.ts";
 import { blockWidget, setChanges } from "./changes.ts";
+import { equationNumbers, numbersEquations } from "./equations.ts";
 
 /**
  * Visual mode: the same text as Source mode, drawn as the document would look. Markup is hidden or replaced by what it
@@ -74,33 +75,33 @@ class TextWidget extends SourceWidget {
 }
 
 class MathWidget extends SourceWidget {
-  constructor(readonly source: string, readonly display: boolean, readonly macros: Record<string, string>, readonly block: boolean, enter: number, readonly wide = false) {
+  constructor(readonly source: string, readonly display: boolean, readonly macros: Record<string, string>, readonly block: boolean, enter: number, readonly wide = false, readonly numbering: EquationNumbering | null = null) {
     super(enter);
   }
   override eq(other: MathWidget) {
-    return other.source === this.source && other.display === this.display && other.block === this.block && other.enter === this.enter && other.wide === this.wide && sameMacros(other.macros, this.macros);
+    return other.source === this.source && other.display === this.display && other.block === this.block && other.enter === this.enter && other.wide === this.wide && sameNumbering(other.numbering, this.numbering) && sameMacros(other.macros, this.macros);
   }
   toDOM(view: EditorView) {
     const element = document.createElement(this.block ? "div" : "span");
     element.className = this.display ? "cm-v-math cm-v-math-display" : "cm-v-math";
     if (this.wide) element.classList.add("cm-v-wide");
-    renderMath(element, this.source, this.display, this.macros);
+    renderMath(element, this.source, this.display, this.macros, this.numbering);
     return this.clickable(view, element);
   }
 }
 
 /** A formula as KaTeX draws it, under the source while it is being edited. */
 class MathPreviewWidget extends WidgetType {
-  constructor(readonly source: string, readonly macros: Record<string, string>) {
+  constructor(readonly source: string, readonly macros: Record<string, string>, readonly numbering: EquationNumbering | null = null) {
     super();
   }
   override eq(other: MathPreviewWidget) {
-    return other.source === this.source && sameMacros(other.macros, this.macros);
+    return other.source === this.source && sameNumbering(other.numbering, this.numbering) && sameMacros(other.macros, this.macros);
   }
   toDOM() {
     const element = document.createElement("div");
     element.className = "cm-v-math cm-v-math-display cm-v-math-preview";
-    renderMath(element, this.source, true, this.macros);
+    renderMath(element, this.source, true, this.macros, this.numbering);
     return element;
   }
 }
@@ -177,8 +178,35 @@ const sameMacros = (a: Record<string, string>, b: Record<string, string>) => {
 /** KaTeX supports these environments as they are; the others are drawn from their content. */
 const KATEX_ENVS = new Set(["equation", "equation*", "align", "align*", "gather", "gather*", "alignat", "alignat*"]);
 
-function renderMath(element: HTMLElement, source: string, display: boolean, macros: Record<string, string>) {
-  const cleaned = source.replace(/\\label\s*\{[^}]*\}/g, "").replace(/\\(nonumber|notag)\b/g, "");
+/**
+ * Where a display's equation numbers start, and what goes before them ("3." in a book's third chapter); in
+ * subequations, the letters after their equation's number ("2" and a, b: 2a, 2b).
+ */
+export interface EquationNumbering {
+  first: number;
+  prefix: string;
+  letters?: boolean;
+}
+
+const sameNumbering = (a: EquationNumbering | null, b: EquationNumbering | null) => a?.first === b?.first && a?.prefix === b?.prefix && !!a?.letters === !!b?.letters;
+
+/** A number in letters, as CSS's lower-alpha and LaTeX's \alph count: a to z, then aa. */
+function letters(n: number): string {
+  let out = "";
+  for (; n > 0; n = Math.floor((n - 1) / 26)) out = String.fromCharCode(97 + ((n - 1) % 26)) + out;
+  return out;
+}
+
+function renderMath(element: HTMLElement, source: string, display: boolean, macros: Record<string, string>, numbering: EquationNumbering | null = null) {
+  // KaTeX leaves out the rows with \nonumber and \notag itself.
+  const cleaned = source.replace(/\\label\s*\{[^}]*\}/g, "");
+  // KaTeX numbers equations with a CSS counter, which would count only the displays drawn: the editor draws the lines
+  // in sight. So each display starts the counter at its own first number, counted over the whole document.
+  if (numbering) {
+    element.style.setProperty("counter-reset", `katexEqnNo ${numbering.first - 1}`);
+    element.style.setProperty("--eqn-prefix", JSON.stringify(numbering.prefix));
+    if (numbering.letters) element.style.setProperty("--eqn-style", "lower-alpha");
+  }
   try {
     katex.render(cleaned, element, { displayMode: display, throwOnError: false, strict: "ignore", macros: { ...macros }, trust: false });
   } catch {
@@ -447,12 +475,16 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
   const sectionNumbers = new Map<number, string>();
   /** The number of each figure and table, by where its \begin starts. */
   const floatNumbers = new Map<number, string>();
+  /** Where each numbered display's equation numbers start, by where it starts. */
+  const equationNumbering = new Map<number, EquationNumbering>();
   /** The lines of figure* and table*, which are drawn the whole text width. */
   const wideLines: number[] = [];
   const hasChapters = tokens.some((token) => token.kind === "command" && token.name === "chapter");
   {
     const counters = [0, 0, 0, 0];
     let equation = 0;
+    /** The subequations being counted: the number they share, and how many letters they used. */
+    let sub: { number: number; count: number } | null = null;
     let lastNumbered = "";
     let bib = 0;
     // Figures and tables count apart (figure* with figure), and a label inside one names its number.
@@ -467,7 +499,7 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
           const { shown, ref } = sectionNumber(format, counters, depth, hasChapters);
           sectionNumbers.set(token.from, shown);
           lastNumbered = ref;
-          if (hasChapters && depth === 0) floats.figure = floats.table = 0;
+          if (hasChapters && depth === 0) floats.figure = floats.table = equation = 0;
         }
       } else if (token.kind === "begin" && FLOAT_KIND[token.name]) {
         const kind = FLOAT_KIND[token.name]!;
@@ -479,11 +511,29 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
       } else if (token.kind === "end" && FLOAT_KIND[token.name]) {
         const open = openFloats.pop();
         if (open && open.name.endsWith("*")) for (let line = doc.lineAt(open.begin.from).number; line <= doc.lineAt(token.to).number; line++) wideLines.push(line);
-      } else if (token.kind === "math" && token.env && !token.env.endsWith("*") && token.env !== "displaymath" && token.env !== "math") {
-        equation++;
-        const label = /\\label\s*\{([^}]*)\}/.exec(text(token.inner));
-        if (label) labels.set(label[1]!, String(equation));
-      } else if (token.kind === "command" && token.name === "label" && token.args[0]) labels.set(text(token.args[0]), openFloats.at(-1)?.number ?? lastNumbered);
+      } else if (token.kind === "begin" && token.name === "subequations") {
+        // Its equations share one number, and letters tell them apart.
+        sub = { number: ++equation, count: 0 };
+      } else if (token.kind === "end" && token.name === "subequations") {
+        sub = null;
+      } else if (token.kind === "math" && numbersEquations(token.env)) {
+        const chapter = hasChapters ? `${counters[0]}.` : "";
+        const { count, labels: named } = equationNumbers(token.env, text(token.inner));
+        /** The numbers used before this display, and the n-th number as a reference shows it. */
+        const before = sub ? sub.count : equation;
+        const shown = (n: number) => (sub ? `${chapter}${sub.number}${letters(n)}` : `${chapter}${n}`);
+        equationNumbering.set(token.from, sub ? { first: before + 1, prefix: `${chapter}${sub.number}`, letters: true } : { first: before + 1, prefix: chapter });
+        for (const { name, index, tag } of named) {
+          const value = tag ?? (index >= 0 ? shown(before + 1 + index) : before > 0 ? shown(before) : null);
+          if (value !== null) labels.set(name, value);
+        }
+        if (sub) sub.count += count;
+        else equation += count;
+      } else if (token.kind === "command" && token.name === "label" && token.args[0]) {
+        // A label in subequations, outside their displays, names the number they share.
+        const own = sub && !openFloats.length ? `${hasChapters ? `${counters[0]}.` : ""}${sub.number}` : null;
+        labels.set(text(token.args[0]), own ?? openFloats.at(-1)?.number ?? lastNumbered);
+      }
       else if (token.kind === "command" && token.name === "bibitem" && token.args[0]) bibitems.set(text(token.args[0]).trim(), ++bib);
     }
   }
@@ -518,16 +568,19 @@ function build(state: EditorState, { tokens, macros }: Scanned): Built {
         break;
 
       case "math": {
-        const source = token.env && KATEX_ENVS.has(token.env) ? doc.sliceString(token.from, token.to) : text(token.inner);
+        const katexEnv = token.env !== null && KATEX_ENVS.has(token.env);
+        const source = katexEnv ? doc.sliceString(token.from, token.to) : text(token.inner);
+        // Only KaTeX's own environments show their numbers.
+        const numbering = katexEnv ? (equationNumbering.get(token.from) ?? null) : null;
         const enter = token.inner.from - token.from;
         if (shown) {
           mark(token.from, token.to, "cm-v-math-source");
-          if (token.display) decorations.push(Decoration.widget({ widget: new MathPreviewWidget(source, macros), block: true, side: 1 }).range(doc.lineAt(token.to).to));
+          if (token.display) decorations.push(Decoration.widget({ widget: new MathPreviewWidget(source, macros, numbering), block: true, side: 1 }).range(doc.lineAt(token.to).to));
           break;
         }
         const lines = token.display ? aloneOnLines(doc, token.from, token.to) : null;
-        if (lines) hide(lines.from, lines.to, new MathWidget(source, true, macros, true, enter + (token.from - lines.from), inWide()), true);
-        else hide(token.from, token.to, new MathWidget(source, token.display, macros, false, enter));
+        if (lines) hide(lines.from, lines.to, new MathWidget(source, true, macros, true, enter + (token.from - lines.from), inWide(), numbering), true);
+        else hide(token.from, token.to, new MathWidget(source, token.display, macros, false, enter, false, numbering));
         break;
       }
 

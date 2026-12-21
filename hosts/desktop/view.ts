@@ -195,6 +195,7 @@ function desktopBridge(): HostBridge<TexDocument> {
       const response = await fetch("/engines", { headers: { "x-token": token } });
       return response.ok ? ((await response.json()) as string[]) : [];
     },
+    openLink: (url) => void post("/open-url", { url }),
     project,
     chat,
   };

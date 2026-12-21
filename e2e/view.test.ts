@@ -157,6 +157,47 @@ for (const setup of setups) describe.skipIf(!setup.run)(`the view ${setup.name}`
     expect(await root.locator(".cm-visual").count()).toBe(1);
   });
 
+  test("switching between Source and Visual keeps the cursor where it was in the window", async () => {
+    const scroller = root.locator(".cm-scroller");
+    /** The cursor's height in the window. */
+    const cursor = () =>
+      scroller.evaluate((element) => {
+        const caret = element.querySelector(".cm-cursor-primary, .cm-cursor")!.getBoundingClientRect();
+        return Math.round(caret.top - element.getBoundingClientRect().top);
+      });
+    // In the middle of the file, and near its end, where the window has to scroll past it.
+    for (const [line, at] of [["For a square matrix", 1 / 3], ["Gradient descent is simple", 1]] as const) {
+      // The editor draws only the lines in sight: those around the line first.
+      await scroller.evaluate((element, at) => (element.scrollTop = element.scrollHeight * at), at);
+      await Bun.sleep(200);
+      await root.locator(".cm-line", { hasText: line }).click();
+      // A quarter of the way down the window.
+      await scroller.evaluate((element) => {
+        const caret = element.querySelector(".cm-cursor-primary, .cm-cursor")!.getBoundingClientRect();
+        element.scrollTop += caret.top - element.getBoundingClientRect().top - element.clientHeight / 4;
+      });
+      await Bun.sleep(300);
+      const before = await cursor();
+      expect(before).toBeGreaterThan(100);
+      for (const mode of ["Source", "Visual", "Source", "Visual"]) {
+        await root.getByRole("button", { name: mode }).click();
+        await Bun.sleep(800);
+        expect(Math.abs((await cursor()) - before)).toBeLessThanOrEqual(2);
+        expect(await root.locator(".cm-activeLine").first().textContent()).toContain(line);
+      }
+    }
+
+    // Scrolling right after a switch goes where it scrolled: the place isn't held against it.
+    await scroller.evaluate((element) => (element.scrollTop = 0));
+    await Bun.sleep(300);
+    await root.getByRole("button", { name: "Source" }).click();
+    await scroller.hover();
+    await page.mouse.wheel(0, 300);
+    await Bun.sleep(800);
+    expect(await scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(200);
+    await root.getByRole("button", { name: "Visual" }).click();
+  }, 30_000);
+
   test("resizing the panel, and hiding and showing the PDF, lays it out again without a ResizeObserver loop", async () => {
     for (const width of [1200, 1013, 977, 860, 845, 790, 700, 620, 655, 900, 1400]) {
       await page.setViewportSize({ width, height: 700 + (width % 7) * 10 });
@@ -172,28 +213,29 @@ for (const setup of setups) describe.skipIf(!setup.run)(`the view ${setup.name}`
   }, 30_000);
 
   test("switching between the editor and the PDF keeps the place", async () => {
-    // A low panel, so the conclusion's paragraph can be scrolled to the top of the editor.
+    // A low panel, so that the PDF shows only part of a page.
     await page.setViewportSize({ width: 1400, height: 420 });
     await root.getByRole("button", { name: "Editor", exact: true }).click();
     const scroller = root.locator(".cm-scroller");
-    await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight));
+    await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight / 3));
     await Bun.sleep(100);
     await scroller.evaluate((element) => {
-      const line = [...element.querySelectorAll(".cm-line")].find((candidate) => candidate.textContent?.includes("Gradient descent is simple"))!;
+      const line = [...element.querySelectorAll(".cm-line")].find((candidate) => candidate.textContent?.includes("For a square matrix"))!;
       element.scrollTop += line.getBoundingClientRect().top - element.getBoundingClientRect().top;
     });
     await Bun.sleep(100);
 
-    // The paragraph is on the PDF's second page.
+    // The PDF shows the paragraph, once it is laid out at its new width.
     await root.getByRole("button", { name: "PDF", exact: true }).click();
-    const pageAtTop = () =>
+    const paragraphInSight = () =>
       root.locator(".pdf-scroll").evaluate((element) => {
-        const top = element.getBoundingClientRect().top + 16;
-        const pages = [...element.querySelectorAll<HTMLElement>(".pdf-page")];
-        return Number(pages.find((box) => box.getBoundingClientRect().bottom > top)?.dataset.page);
+        const box = element.getBoundingClientRect();
+        const span = [...element.querySelectorAll(".textLayer span")].find((candidate) => candidate.textContent?.includes("square matrix"));
+        const top = span?.getBoundingClientRect().top ?? -1;
+        return top >= box.top && top < box.bottom;
       });
-    for (let tries = 0; tries < 20 && (await pageAtTop()) !== 2; tries++) await Bun.sleep(100);
-    expect(await pageAtTop()).toBe(2);
+    for (let tries = 0; tries < 30 && !(await paragraphInSight()); tries++) await Bun.sleep(100);
+    expect(await paragraphInSight()).toBe(true);
 
     // Back from the top of the PDF to the top of the editor, where the abstract is.
     await root.locator(".pdf-scroll").hover();
@@ -518,6 +560,51 @@ for (const setup of setups) describe.skipIf(!setup.run)(`the view ${setup.name}`
     await Bun.sleep(500);
     expect(await topLine()).toBe(before);
   }, 40_000);
+
+  test("the PDF's links: a citation goes to its entry, and a web address opens in the browser", async () => {
+    const address = "https://ctan.org/pkg/texbook";
+    const scroller = root.locator(".pdf-scroll");
+    // The address may wrap, and then each of its lines is a link of its own.
+    const web = root.locator(`.pdf-links a[href="${address}"]`).first();
+    await web.waitFor({ state: "attached", timeout: 20_000 });
+    const inSight = () =>
+      web.evaluate((link) => {
+        const box = link.getBoundingClientRect();
+        const view = link.closest(".pdf-scroll")!.getBoundingClientRect();
+        return box.top >= view.top && box.bottom <= view.bottom;
+      });
+
+    // A link within the document opens no browser.
+    const popups: unknown[] = [];
+    page.on("popup", (popup) => popups.push(popup));
+    // The citation is the document's last link within it; it goes to the bibliography, where the web address is.
+    await scroller.evaluate((element) => (element.scrollTop = 0));
+    expect(await inSight()).toBe(false);
+    await root.locator(".pdf-pages").evaluate((pages) => {
+      const inside = [...pages.querySelectorAll<HTMLElement>(".pdf-link-inside")];
+      const page = (link: Element) => Number(link.closest<HTMLElement>(".pdf-page")!.dataset.page);
+      inside.sort((a, b) => page(a) - page(b) || a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+      inside.at(-1)!.click();
+    });
+    for (let tries = 0; tries < 50 && !(await inSight()); tries++) await Bun.sleep(100);
+    expect(await inSight()).toBe(true);
+    expect(popups).toEqual([]);
+    if (setup.mirador) expect(await page.evaluate(() => (window as unknown as { __links: string[] }).__links)).toEqual([]);
+
+    if (setup.mirador) {
+      // Mirador's frame passes the click on to Mirador, which opens the browser.
+      await web.click();
+      for (let tries = 0; tries < 50 && !(await page.evaluate(() => (window as unknown as { __links: string[] }).__links.length)); tries++) await Bun.sleep(100);
+      expect(await page.evaluate(() => (window as unknown as { __links: string[] }).__links)).toEqual([address]);
+    } else {
+      await page.context().route(`${address}*`, (route) => route.fulfill({ body: "CTAN" }));
+      const [popup] = await Promise.all([page.waitForEvent("popup"), web.click()]);
+      expect(popup.url()).toBe(address);
+      await popup.close();
+    }
+    // The view stays where it is.
+    await root.locator(".pdf-page canvas").first().waitFor({ timeout: 2000 });
+  }, 60_000);
 
   test("nothing threw", () => {
     expect(errors).toEqual([]);

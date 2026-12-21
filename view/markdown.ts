@@ -9,6 +9,7 @@ import katex from "katex";
 import { marked, type Token, type TokensList } from "marked";
 import type { FileReader } from "./visual.ts";
 import { blockWidget, setChanges } from "./changes.ts";
+import { openLinksOutside } from "./links.ts";
 
 /**
  * Markdown: the language for Source and Visual mode, the editing commands, Visual mode (the same text drawn as the
@@ -843,12 +844,13 @@ export class MarkdownPreview {
   private urls = new Map<string, Promise<string | null>>();
   private resolved = new Map<string, string>();
 
-  constructor(private readFile: FileReader | null) {
+  constructor(
+    private readFile: FileReader | null,
+    openLink?: (url: string) => void,
+  ) {
     this.element.className = "md-preview";
-    // Nothing opens inside the frame: a link is only shown.
-    this.element.addEventListener("click", (event) => {
-      if ((event.target as Element | null)?.closest("a")) event.preventDefault();
-    });
+    // A link to a web page opens in the browser; nothing opens inside the frame.
+    openLinksOutside(this.element, openLink);
   }
 
   /** Renders text; the caller debounces. The scroll position stays. */

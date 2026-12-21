@@ -64,6 +64,11 @@ export interface HostBridge<Document = unknown> {
   storage?: Storage;
   /** The TeX engines this machine can build with (see core/latex.ts); without it the view offers them all. */
   engines?(): Promise<string[]>;
+  /**
+   * Opens a web or mail link in the system's browser. Without it, a click on a link goes to the frame the view is in,
+   * as Mirador's opens such links itself.
+   */
+  openLink?(url: string): void;
   /** A host with a project of several files: the view then shows its files, and opens one in place of another. */
   project?: ProjectBridge;
   /** A host with a chat of its own with an agent: the view then shows it, and its Ask goes there. */

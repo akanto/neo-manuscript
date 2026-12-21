@@ -1,6 +1,7 @@
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerCode from "pdfjs-dist/legacy/build/pdf.worker.min.mjs" with { type: "text" };
+import { isOutsideLink, openLinksOutside } from "./links.ts";
 import { iterableStreams } from "./streams.ts";
 import type { PagePlace } from "./synctex.ts";
 
@@ -70,15 +71,24 @@ export class PdfViewer {
   /** Counts the PDFs given to show, so that one overtaken while it waited for a drag doesn't show. */
   private shows = 0;
   private wantedPlace: { place: PagePlace; until: number } | null = null;
+  /** Where each link within the document goes, as its PDF names it. */
+  private destinations = new WeakMap<HTMLElement, { pdf: PDFDocumentProxy; to: string | unknown[] }>();
   onZoom: (label: string) => void = () => {};
   onPoint: (point: PdfPoint) => void = () => {};
 
-  constructor() {
+  constructor(openLink?: (url: string) => void) {
     this.element = document.createElement("div");
     this.element.className = "pdf-scroll";
     this.pages = document.createElement("div");
     this.pages.className = "pdf-pages";
     this.element.append(this.pages);
+    // The PDF's links: one to a web page opens in the browser, one within the document goes to its place.
+    openLinksOutside(this.pages, openLink);
+    this.pages.addEventListener("click", (event) => {
+      const link = (event.target as Element | null)?.closest<HTMLElement>(".pdf-link-inside");
+      const destination = link ? this.destinations.get(link) : undefined;
+      if (destination && event.detail <= 1) void this.goTo(destination);
+    });
     this.observer = new IntersectionObserver((entries) => {
       for (const entry of entries) if (entry.isIntersecting) void this.drawPage(Number((entry.target as HTMLElement).dataset.page));
     }, { root: this.element, rootMargin: "600px 0px" });
@@ -273,6 +283,7 @@ export class PdfViewer {
     }
     if (generation !== this.generation || pdf !== this.pdf) return;
     const text = await this.textLayer(page);
+    const links = await this.linkLayer(page, pdf);
     if (generation !== this.generation || pdf !== this.pdf) return;
     // A drag selecting text goes on in the pages it is in; the new page takes its place when the drag ends.
     if (this.pages.querySelector(".textLayer.selecting")) {
@@ -281,7 +292,7 @@ export class PdfViewer {
     }
     const old = box.querySelector<HTMLDivElement>(".textLayer");
     const kept = old ? keepSelection(old) : null;
-    box.replaceChildren(canvas, ...(text ? [text] : []));
+    box.replaceChildren(canvas, ...(text ? [text] : []), ...(links ? [links] : []));
     if (kept) restoreSelection(text, kept);
     delete box.dataset.stale;
   }
@@ -302,6 +313,71 @@ export class PdfViewer {
       void pressEnded().then(() => container.classList.remove("selecting"));
     });
     return container;
+  }
+
+  /** The page's links, over the text where they are: to web pages (hyperref's \\url and \\href), and to places within the document (references, citations, the contents). */
+  private async linkLayer(page: PDFPageProxy, pdf: PDFDocumentProxy): Promise<HTMLDivElement | null> {
+    let annotations: { subtype?: string; rect?: number[]; url?: string; dest?: string | unknown[] | null }[];
+    try {
+      annotations = await page.getAnnotations({ intent: "display" });
+    } catch {
+      return null;
+    }
+    const viewport = page.getViewport({ scale: 1 });
+    const container = document.createElement("div");
+    container.className = "pdf-links";
+    for (const annotation of annotations) {
+      if (annotation.subtype !== "Link" || !annotation.rect) continue;
+      const outside = typeof annotation.url === "string" && isOutsideLink(annotation.url);
+      if (!outside && !annotation.dest) continue;
+      const [x1, y1] = viewport.convertToViewportPoint(annotation.rect[0]!, annotation.rect[1]!) as [number, number];
+      const [x2, y2] = viewport.convertToViewportPoint(annotation.rect[2]!, annotation.rect[3]!) as [number, number];
+      // A link within the document has no address: it goes to its place, and leaves nothing for the browser to open.
+      const link = document.createElement(outside ? "a" : "span");
+      // A press on a link may start selecting text, rather than dragging the link away.
+      link.draggable = false;
+      Object.assign(link.style, {
+        left: `${(Math.min(x1, x2) / viewport.width) * 100}%`,
+        top: `${(Math.min(y1, y2) / viewport.height) * 100}%`,
+        width: `${(Math.abs(x2 - x1) / viewport.width) * 100}%`,
+        height: `${(Math.abs(y2 - y1) / viewport.height) * 100}%`,
+      });
+      if (link instanceof HTMLAnchorElement) {
+        link.href = annotation.url!;
+        link.title = annotation.url!;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      } else {
+        link.className = "pdf-link-inside";
+        link.setAttribute("role", "link");
+        this.destinations.set(link, { pdf, to: annotation.dest! });
+      }
+      container.append(link);
+    }
+    return container.childElementCount ? container : null;
+  }
+
+  /** Scrolls to a place within the document that a link names: a named destination, or a page and where on it. */
+  private async goTo({ pdf, to: destination }: { pdf: PDFDocumentProxy; to: string | unknown[] }) {
+    // A page of the PDF before, not drawn anew yet, names places in that one.
+    if (pdf !== this.pdf) return;
+    try {
+      const explicit = typeof destination === "string" ? await pdf.getDestination(destination) : destination;
+      if (!Array.isArray(explicit)) return;
+      const [target, kind, ...args] = explicit as [unknown, { name?: string } | undefined, ...(number | null)[]];
+      const index = typeof target === "number" ? target : target && typeof target === "object" ? await pdf.getPageIndex(target as Parameters<PDFDocumentProxy["getPageIndex"]>[0]) : -1;
+      if (pdf !== this.pdf || index < 0 || index >= pdf.numPages) return;
+      const page = await pdf.getPage(index + 1);
+      const [left, bottom, , top] = page.view as [number, number, number, number];
+      // Where the destination puts the top of the view, in the PDF's points from the bottom of the page.
+      const name = kind?.name;
+      const at = name === "XYZ" ? { x: args[0], y: args[1] } : name === "FitH" || name === "FitBH" ? { x: null, y: args[0] } : name === "FitR" ? { x: args[0], y: args[3] } : { x: null, y: null };
+      const y = typeof at.y === "number" ? Math.min(Math.max(top - at.y, 0), top - bottom) : 0;
+      const x = typeof at.x === "number" ? Math.max(at.x - left, 0) : 0;
+      if (pdf === this.pdf) this.scrollToPlace({ page: index + 1, x, y });
+    } catch {
+      // A destination the PDF doesn't have goes nowhere.
+    }
   }
 
   /** The text selected in the PDF; null when nothing in it is selected. */
@@ -330,7 +406,8 @@ export class PdfViewer {
   /** On a double click: the page and the line of text under the pointer, for the editor to find in the source. */
   private async pointAt(event: MouseEvent) {
     const box = (event.target as HTMLElement).closest<HTMLDivElement>(".pdf-page");
-    if (!box || !this.pdf) return;
+    // A double click on a link follows the link, and finds nothing in the source.
+    if (!box || !this.pdf || (event.target as HTMLElement).closest(".pdf-links")) return;
     const number = Number(box.dataset.page);
     const page = await this.pdf.getPage(number);
     const viewport = page.getViewport({ scale: this.scaleUsed });
