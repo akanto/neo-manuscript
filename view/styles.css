@@ -3,7 +3,9 @@
   --bg: light-dark(#ffffff, #17181b);
   --fg: light-dark(#1c1c1e, #e8e8ea);
   --muted: light-dark(#6b6b72, #9a9aa3);
-  --faint: light-dark(#a3a3aa, #66666e);
+  /* Mirador draws text of a contrast under 2.5 in the text's own colour: this keeps above it on the tinted lines too
+     (the cursor's line, a problem, a change). */
+  --faint: light-dark(#8a8a92, #8a8a93);
   --line: light-dark(#e3e3e8, #2c2d32);
   --panel: light-dark(#f6f6f8, #1f2024);
   --hover: light-dark(#ececf0, #2a2b30);
@@ -227,12 +229,13 @@ button:disabled { opacity: 0.5; cursor: default; }
 /* Editor */
 .cm-editor { flex: 1; min-height: 0; height: 100%; }
 .cm-editor.cm-focused { outline: none; }
-.cm-scroller { font-family: var(--mono); font-size: 13px; line-height: 1.55; }
+/* These name the editor to win over CodeMirror's own rules, which are for a light page only. */
+.cm-editor .cm-scroller { font-family: var(--mono); font-size: 13px; line-height: 1.55; }
 .cm-content { padding: 12px 0 40vh; }
 .cm-line { padding: 0 16px; }
-.cm-gutters { background: var(--panel); color: var(--faint); border-right: 1px solid var(--line); }
-.cm-activeLine { background: light-dark(rgb(0 0 0 / 0.025), rgb(255 255 255 / 0.03)); }
-.cm-activeLineGutter { background: var(--hover); }
+.cm-editor .cm-gutters { background: var(--panel); color: var(--faint); border-right: 1px solid var(--line); }
+.cm-editor .cm-content .cm-activeLine { background: light-dark(#cceeff44, rgb(255 255 255 / 0.03)); }
+.cm-editor .cm-activeLineGutter { background: light-dark(#e2f2ff, var(--hover)); }
 .cm-cursor { border-left-color: var(--fg) !important; }
 .cm-selectionBackground, .cm-focused .cm-selectionBackground { background: light-dark(#cfe0fb, #2c4268) !important; }
 .cm-searchMatch { background: var(--flash); }

@@ -152,10 +152,38 @@ for (const setup of setups) describe.skipIf(!setup.run)(`the view ${setup.name}`
     await root.getByRole("button", { name: "Source" }).click();
     await root.locator(".cm-source .cm-lineNumbers").waitFor({ timeout: 5000 });
     expect(await root.locator(".cm-source .cm-lineNumbers").count()).toBe(1);
+    // The app's own code font and gutter, not CodeMirror's, whose gutter stays light in the dark theme.
+    expect(await root.locator(".cm-scroller").evaluate((element) => getComputedStyle(element).fontFamily)).toContain("ui-monospace");
+    const gutter = () => root.locator(".cm-gutters").first().evaluate((element) => getComputedStyle(element).backgroundColor);
+    expect(await gutter()).toBe("rgb(246, 246, 248)");
+    await root.locator(".cm-scroller").evaluate(() => document.documentElement.style.setProperty("color-scheme", "dark", "important"));
+    expect(await gutter()).toBe("rgb(31, 32, 36)");
+    await root.locator(".cm-scroller").evaluate(() => document.documentElement.style.removeProperty("color-scheme"));
     expect(await root.locator(".cm-v-preamble").count()).toBe(0);
     await root.getByRole("button", { name: "Visual" }).click();
     expect(await root.locator(".cm-visual").count()).toBe(1);
   });
+
+  test("a comment stays grey while the cursor is on its line", async () => {
+    await root.getByRole("button", { name: "Source" }).click();
+    const scroller = root.locator(".cm-scroller");
+    await scroller.evaluate((element) => (element.scrollTop = element.scrollHeight / 3));
+    const comment = root.locator(".cm-line .tok-comment", { hasText: "A comment stays in the source" });
+    const color = () => comment.evaluate((element) => getComputedStyle(element).color);
+    for (const scheme of ["light", "dark"]) {
+      await scroller.evaluate((_, scheme) => document.documentElement.style.setProperty("color-scheme", scheme, "important"), scheme);
+      await root.locator(".cm-line", { hasText: "For a square matrix" }).click();
+      const grey = scheme === "light" ? "rgb(138, 138, 146)" : "rgb(138, 138, 147)";
+      expect(await color()).toBe(grey);
+      await comment.click();
+      await root.locator(".cm-activeLine .tok-comment").waitFor({ timeout: 5000 });
+      // Mirador checks the text's contrast 100 ms after a change, and recolours what is hard to read.
+      await Bun.sleep(400);
+      expect(await color()).toBe(grey);
+    }
+    await scroller.evaluate(() => document.documentElement.style.removeProperty("color-scheme"));
+    await root.getByRole("button", { name: "Visual" }).click();
+  }, 20_000);
 
   test("switching between Source and Visual keeps the cursor where it was in the window", async () => {
     const scroller = root.locator(".cm-scroller");
